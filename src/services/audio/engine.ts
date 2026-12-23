@@ -56,6 +56,8 @@ export interface Snapshot {
   volume: number;
   context: PlayContext | null;
   error: string | null;
+  /** Sleep timer: a clock time in ms, the end of this track, or off. Not saved across restarts. */
+  sleep?: number | 'track' | null;
 }
 
 interface Prepared { track: Track; url: string }
@@ -83,7 +85,14 @@ export class AudioEngine {
     const a = deps.audio;
     a.preload = 'auto';
     const on = (name: string, fn: () => void) => a.addEventListener(name, fn);
-    on('playing', () => { this.failures = 0; this.set({ status: 'playing', error: null }); });
+    on('playing', () => {
+      // A late event for an element that has since been paused must not show "playing".
+      if (a.paused) return;
+      // The system can resume by itself after an interruption.
+      this.wantsPlay = true;
+      this.failures = 0;
+      this.set({ status: 'playing', error: null });
+    });
     on('pause', () => {
       // Covers OS interruptions and headphone removal, not just our own pause().
       if (this.snap.status === 'playing' || this.snap.status === 'buffering') {
@@ -119,6 +128,15 @@ export class AudioEngine {
 
   // ---- commands ---------------------------------------------------------
 
+  setSleep(minutes: number | 'track' | null): void {
+    this.set({ sleep: typeof minutes === 'number' ? Date.now() + minutes * 60_000 : minutes });
+  }
+
+  /** Checked from media events, so it needs no background JavaScript timer. */
+  private sleepDue(): boolean {
+    return typeof this.snap.sleep === 'number' && Date.now() >= this.snap.sleep;
+  }
+
   playTracks(ids: string[], start: number | null = 0, opts: { shuffle?: boolean; context?: PlayContext } = {}): Promise<void> {
     if (!ids.length) return Promise.resolve();
     const queue = Q.createQueue(ids, start, opts.shuffle ?? this.snap.queue.shuffled);
@@ -130,6 +148,8 @@ export class AudioEngine {
 
   async play(): Promise<void> {
     if (!Q.current(this.snap.queue)) return;
+    // A timer that ran out while paused must not stop the next listen.
+    if (this.sleepDue()) this.set({ sleep: null });
     this.wantsPlay = true;
     const { status, track } = this.snap;
     if (!track || status === 'error' || status === 'idle') return this.load(true);
@@ -175,12 +195,15 @@ export class AudioEngine {
     return this.load(autoplay);
   }
 
-  previous(): Promise<void> {
-    if (this.deps.audio.currentTime > 3) { this.seek(0); return Promise.resolve(); }
+  previous(autoplay = this.wantsPlay): Promise<void> {
+    const restart = () => { this.seek(0); return autoplay ? this.play() : Promise.resolve(); };
+    // While another file is still loading, currentTime belongs to the old track.
+    const loaded = this.snap.track?.id === Q.current(this.snap.queue)?.trackId;
+    if (loaded && this.deps.audio.currentTime > 3) return restart();
     const queue = Q.retreat(this.snap.queue, this.snap.repeat === 'all');
-    if (!queue) { this.seek(0); return Promise.resolve(); }
+    if (!queue) return restart();
     this.set({ queue });
-    return this.load(this.wantsPlay);
+    return this.load(autoplay);
   }
 
   jumpTo(key: string): Promise<void> {
@@ -393,6 +416,7 @@ export class AudioEngine {
     // Only real listening counts towards a "play", not seeking.
     if (step > 0 && step < 2) this.listened += step;
     this.set({ position: a.currentTime });
+    if (this.sleepDue() && !a.paused) { this.set({ sleep: null }); this.pause(); return; }
     const threshold = Math.min(30, (this.snap.duration || 60) / 2);
     if (!this.counted && this.snap.track && this.listened >= threshold) {
       this.counted = true;
@@ -402,6 +426,12 @@ export class AudioEngine {
   }
 
   private onEnded(): void {
+    if (this.snap.sleep === 'track' || this.sleepDue()) {
+      this.wantsPlay = false;
+      this.set({ sleep: null, status: 'ended' });
+      this.persist();
+      return;
+    }
     if (this.snap.repeat === 'one') {
       this.deps.audio.currentTime = 0;
       this.listened = 0;

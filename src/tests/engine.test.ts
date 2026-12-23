@@ -161,4 +161,39 @@ describe('audio engine', () => {
     expect(engine.getSnapshot().status).toBe('idle');
     expect(audio.src).toBe('');
   });
+
+  it('starts playback when asked to skip while paused', async () => {
+    await engine.playTracks(['a', 'b'], 0);
+    await settle();
+    engine.pause();
+    await engine.next(true);
+    expect(engine.getSnapshot().status).toBe('playing');
+    engine.pause();
+    audio.currentTime = 10;
+    await engine.previous(true);
+    expect(audio.currentTime).toBe(0);
+    expect(engine.getSnapshot().status).toBe('playing');
+  });
+
+  it('keeps playing through a skip after the system resumes by itself', async () => {
+    await engine.playTracks(['a', 'b'], 0);
+    await settle();
+    audio.pause();
+    await audio.play();
+    await engine.next();
+    expect(engine.getSnapshot().status).toBe('playing');
+  });
+
+  it('stops at the end of the track, or once the sleep time has passed', async () => {
+    await engine.playTracks(['a', 'b'], 0);
+    engine.setSleep('track');
+    audio.emit('ended');
+    expect(engine.getSnapshot().status).toBe('ended');
+    expect(nowPlaying()).toBe('a');
+    await engine.play();
+    engine.setSleep(0);
+    audio.emit('timeupdate');
+    expect(engine.getSnapshot().status).toBe('paused');
+    expect(engine.getSnapshot().sleep).toBeNull();
+  });
 });

@@ -1,3 +1,4 @@
+import { Lyrics } from './Lyrics';
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown, ListMusic, MoreHorizontal, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Volume2, X,
@@ -118,6 +119,25 @@ export function NowPlaying() {
   return open && track ? <Player /> : null;
 }
 
+function SleepTimer() {
+  const sleep = usePlayer((s) => s.sleep ?? null);
+  const left = usePlayer((s) => (typeof s.sleep === 'number' ? Math.max(1, Math.ceil((s.sleep - Date.now()) / 60_000)) : 0));
+  return (
+    <label className="flex items-center justify-center gap-2 text-sm text-muted">
+      Sleep timer
+      <select className="chip" value={sleep === null ? '' : sleep === 'track' ? 'track' : 'on'} onChange={(e) => {
+        const v = e.target.value;
+        engine.setSleep(v === '' ? null : v === 'track' ? 'track' : Number(v));
+      }}>
+        <option value="">Off</option>
+        {left > 0 && <option value="on" disabled>{left} min left</option>}
+        {[5, 15, 30, 45, 60, 90, 120].map((m) => <option key={m} value={m}>{m} minutes</option>)}
+        <option value="track">End of this track</option>
+      </select>
+    </label>
+  );
+}
+
 function Player() {
   const track = usePlayer((s) => s.track)!;
   const playing = usePlayer((s) => s.status === 'playing');
@@ -169,9 +189,7 @@ function Player() {
             </div>
           )}
           {view === 'queue' && <QueueView />}
-          {view === 'lyrics' && (
-            <div className="min-h-0 flex-1 overflow-y-auto text-lg leading-8 whitespace-pre-wrap">{track.lyrics || 'No lyrics for this song.'}</div>
-          )}
+          {view === 'lyrics' && <Lyrics key={track.id} text={track.lyrics} />}
 
           <div className="player-controls">
             <div className="flex items-center gap-3">
@@ -185,6 +203,7 @@ function Player() {
             {error && <p className="text-sm text-error" role="alert">{error}</p>}
             <SeekBar />
             <Controls />
+            <SleepTimer />
             {volumeSupported && (
               <label className="flex items-center gap-3 text-muted">
                 <Volume2 className="h-4 w-4" aria-hidden="true" />

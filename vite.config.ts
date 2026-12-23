@@ -33,7 +33,9 @@ export default defineConfig({
       registerType: 'prompt',
       injectRegister: false,
       manifest: {
-        id: './',
+        // Resolved against the origin, not this folder: './' would claim the whole origin's
+        // root identity, which any other app on the host could also claim.
+        id: '/wavemuse',
         name: 'WaveMuse',
         short_name: 'WaveMuse',
         description: 'Your music. Your world. Your wave.',

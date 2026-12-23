@@ -13,9 +13,12 @@ element.setAttribute('playsinline', '');
 
 /** iOS ignores element volume, so the slider is only offered where it works. */
 export const volumeSupported = (() => {
-  const probe = new Audio();
-  probe.volume = 0.5;
-  return probe.volume === 0.5 && !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
+  // Probe the one real element, so the app never creates a second one.
+  const original = element.volume;
+  element.volume = 0.5;
+  const settable = element.volume === 0.5;
+  element.volume = original;
+  return settable && !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
     !(navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
 })();
 

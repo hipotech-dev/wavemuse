@@ -1,23 +1,36 @@
-/** Lock-screen / headset integration. Every call is optional because support varies. */
+/**
+ * The only place that touches navigator.mediaSession: lock screen, Control Center and headset
+ * controls. Every call is optional because support varies.
+ */
 import type { AudioEngine, Snapshot } from '../audio/engine';
 import { db } from '../../database/db';
 
 export function attachMediaSession(engine: AudioEngine): void {
   if (!('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
-  const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
+  // Without this Safari may treat the element as incidental sound. Safari 16.4+ only.
+  const audioSession = (navigator as { audioSession?: { type: string } }).audioSession;
+  if (audioSession) audioSession.type = 'playback';
+
+  const handlers: [MediaSessionAction, MediaSessionActionHandler | null][] = [
     ['play', () => void engine.play()],
     ['pause', () => engine.pause()],
-    ['stop', () => engine.stop()],
-    ['previoustrack', () => void engine.previous()],
-    ['nexttrack', () => void engine.next()],
+    // A track skip from the lock screen starts playback, even when paused.
+    ['previoustrack', () => void engine.previous(true)],
+    ['nexttrack', () => void engine.next(true)],
     ['seekto', (d) => { if (d.seekTime !== undefined) engine.seek(d.seekTime); }],
+    // Cleared explicitly: on iOS the skip buttons take the place of previous/next.
+    ['seekbackward', null],
+    ['seekforward', null],
   ];
-  // seekforward/seekbackward are deliberately left unset: on iOS they replace the
-  // previous/next buttons on the lock screen.
-  for (const [action, handler] of handlers) {
-    try { ms.setActionHandler(action, handler); } catch { /* unsupported action */ }
-  }
+  // iOS can ignore handlers set before the element is actually playing, so they are set again
+  // each time playback starts. Setting replaces the old handler; nothing accumulates.
+  const register = () => {
+    for (const [action, handler] of handlers) {
+      try { ms.setActionHandler(action, handler); } catch { /* unsupported action */ }
+    }
+  };
+  register();
 
   let shownKey = '';
   let artUrl: string | null = null;
@@ -25,7 +38,10 @@ export function attachMediaSession(engine: AudioEngine): void {
 
   const update = async (snap: Snapshot) => {
     const t = snap.track;
-    ms.playbackState = !t ? 'none' : snap.status === 'playing' || snap.status === 'buffering' ? 'playing' : 'paused';
+    // While the next file loads, keep the current state so the play button does not flicker.
+    if (!t) ms.playbackState = 'none';
+    else if (snap.status === 'playing' || snap.status === 'buffering') ms.playbackState = 'playing';
+    else if (snap.status !== 'loading' || ms.playbackState === 'none') ms.playbackState = 'paused';
     if (!t) { ms.metadata = null; shownKey = ''; return; }
     const key = [t.id, t.title, t.artist, t.album, t.artworkId].join('|');
     if (key !== shownKey && 'MediaMetadata' in window) {
@@ -42,7 +58,13 @@ export function attachMediaSession(engine: AudioEngine): void {
   };
 
   const position = (snap: Snapshot, force: boolean) => {
-    if (!ms.setPositionState || !snap.duration) return;
+    if (!ms.setPositionState) return;
+    if (!snap.track || !snap.duration) {
+      // Do not leave the previous track's progress bar behind.
+      try { ms.setPositionState(); } catch { /* unsupported */ }
+      lastPosition = -10;
+      return;
+    }
     if (!force && Math.abs(snap.position - lastPosition) < 1) return;
     lastPosition = snap.position;
     try {
@@ -58,6 +80,7 @@ export function attachMediaSession(engine: AudioEngine): void {
   engine.subscribe(() => {
     const snap = engine.getSnapshot();
     const changed = snap.track !== previous.track || snap.status !== previous.status;
+    if (snap.status === 'playing' && previous.status !== 'playing') register();
     if (changed) void update(snap);
     position(snap, changed || snap.rate !== previous.rate || snap.duration !== previous.duration);
     previous = snap;
