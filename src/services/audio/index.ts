@@ -1,0 +1,67 @@
+/** Wires the engine to the browser and the database. */
+import { useRef, useSyncExternalStore } from 'react';
+import { db, kvGet, kvSet } from '../../database/db';
+import { readAudio } from '../storage/blobStore';
+import { recordPlay, recordRecent } from '../storage/repository';
+import { attachMediaSession } from '../media-session/mediaSession';
+import { useSettings } from '../../stores/settings';
+import { toast } from '../../stores/ui';
+import { AudioEngine, type AudioLike, type SavedSession, type Snapshot } from './engine';
+
+const element = new Audio();
+element.setAttribute('playsinline', '');
+
+/** iOS ignores element volume, so the slider is only offered where it works. */
+export const volumeSupported = (() => {
+  const probe = new Audio();
+  probe.volume = 0.5;
+  return probe.volume === 0.5 && !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    !(navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
+})();
+
+export const engine = new AudioEngine({
+  audio: element as unknown as AudioLike,
+  getTrack: (id) => db.tracks.get(id),
+  getAudio: (t) => readAudio(t.storageRef, t.mimeType),
+  createUrl: (blob) => URL.createObjectURL(blob),
+  revokeUrl: (url) => URL.revokeObjectURL(url),
+  onPlayed: (id) => void recordPlay(id).catch(() => undefined),
+  onContext: (c) => void recordRecent(c.type, c.id).catch(() => undefined),
+  save: (session) => void kvSet('session', session).catch(() => undefined),
+});
+
+let started = false;
+
+export async function startPlayer(): Promise<void> {
+  if (started) return;
+  started = true;
+  attachMediaSession(engine);
+  let lastError: string | null = null;
+  engine.subscribe(() => {
+    const { error } = engine.getSnapshot();
+    if (error && error !== lastError) toast(error, 'error');
+    lastError = error;
+  });
+  const flush = () => { if (engine.getSnapshot().track) engine.persist(); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  window.addEventListener('pagehide', flush);
+
+  const saved = await kvGet<SavedSession>('session');
+  if (saved?.queue?.items) await engine.restore(saved);
+  else {
+    const { defaultRepeat, defaultShuffle, playbackRate } = useSettings.getState();
+    engine.setShuffle(defaultShuffle);
+    engine.setRepeat(defaultRepeat);
+    engine.setRate(playbackRate);
+  }
+}
+
+/** Subscribe to a slice of player state; components only re-render when their slice changes. */
+export function usePlayer<T>(select: (s: Snapshot) => T): T {
+  const last = useRef<T>(undefined as T);
+  return useSyncExternalStore(engine.subscribe, () => {
+    const value = select(engine.getSnapshot());
+    if (!Object.is(value, last.current)) last.current = value;
+    return last.current;
+  });
+}
