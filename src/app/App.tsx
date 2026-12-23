@@ -20,6 +20,7 @@ import { AlbumPage, ArtistPage, GenrePage, SmartPage } from '../features/library
 import { PlaylistPage, PlaylistsPage } from '../features/playlists/PlaylistPages';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { Onboarding } from './Onboarding';
+import { Splash } from './Splash';
 
 class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { failed: boolean }> {
   override state = { failed: false };
@@ -126,11 +127,14 @@ export function App() {
       .catch(() => toast('Some saved data could not be restored.', 'error'));
   }, [load]);
 
-  if (!loaded) return null;
+  // The splash keeps its place in the tree, so it does not restart when loading finishes.
   return (
     <ErrorBoundary>
+      <Splash />
+      {loaded && (<>
       {onboarded ? <HashRouter><Shell /></HashRouter> : <Onboarding />}
       <Toasts />
+      </>)}
     </ErrorBoundary>
   );
 }

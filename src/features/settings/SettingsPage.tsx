@@ -1,3 +1,4 @@
+import { Logo } from '../../components/Logo';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Download } from 'lucide-react';
 import { db } from '../../database/db';
@@ -206,7 +207,13 @@ export function SettingsPage() {
       <Group title="About">
         <div className="setting"><span>Version</span><span className="text-muted">{__APP_VERSION__}</span></div>
         <div className="setting"><span>Offline</span><span className="text-muted">{offline ? 'Ready' : 'Not yet cached'}</span></div>
-        <p className="px-4 py-3 text-center text-sm text-muted">Your music. Your world. Your wave.</p>
+        <div className="grid justify-items-center gap-2 px-4 py-5 text-center">
+          <Logo className="h-14 w-14" />
+          <strong>WaveMuse</strong>
+          <p className="text-sm leading-6 text-muted">WaveMuse is a premium offline music experience designed to make your personal music library beautiful, accessible and enjoyable.</p>
+          <p className="text-sm font-medium text-accent">Developed by Hipo</p>
+          <p className="text-xs text-muted">© 2026 Hipo. All rights reserved.</p>
+        </div>
       </Group>
     </>
   );

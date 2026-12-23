@@ -222,4 +222,16 @@ describe('audio engine', () => {
     await player.resumeAfterInterruption();
     expect(player.getSnapshot().status).toBe('paused');
   });
+
+  it('resumes and restarts a restored track that never reports ready', async () => {
+    await engine.playTracks(['a', 'b'], 1);
+    await settle();
+    const { queue, repeat, rate, volume, context } = engine.getSnapshot();
+    await engine.restore({ queue, repeat, rate, volume, context, position: 42 });
+    expect(engine.getSnapshot().status).toBe('loading'); // no canplay, as on iOS before a tap
+    await engine.previous(true);
+    expect(engine.getSnapshot().status).toBe('playing');
+    expect(nowPlaying()).toBe('b');
+    expect(engine.getSnapshot().position).toBe(0);
+  });
 });

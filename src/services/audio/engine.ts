@@ -160,7 +160,9 @@ export class AudioEngine {
     this.wantsPlay = true;
     const { status, track } = this.snap;
     if (!track || status === 'error' || status === 'idle') return this.load(true);
-    if (status === 'loading') return;
+    // Wait only while the file is still being fetched. Once it is on the element, call play():
+    // iOS may not load a restored file, or report it ready, until then.
+    if (status === 'loading' && track.id !== Q.current(this.snap.queue)?.trackId) return;
     if (status === 'ended') this.deps.audio.currentTime = 0;
     await this.attemptPlay(this.token);
   }
@@ -215,7 +217,7 @@ export class AudioEngine {
     const restart = () => { this.seek(0); return autoplay ? this.play() : Promise.resolve(); };
     // While another file is still loading, currentTime belongs to the old track.
     const loaded = this.snap.track?.id === Q.current(this.snap.queue)?.trackId;
-    if (loaded && this.deps.audio.currentTime > 3) return restart();
+    if (loaded && Math.max(this.deps.audio.currentTime, this.snap.position) > 3) return restart();
     const queue = Q.retreat(this.snap.queue, this.snap.repeat === 'all');
     if (!queue) return restart();
     this.set({ queue });
