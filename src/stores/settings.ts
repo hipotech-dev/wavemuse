@@ -20,6 +20,7 @@ const schema = z.object({
   playbackRate: z.number().min(0.5).max(2).catch(1),
   keepDuplicates: z.boolean().catch(false),
   layout: z.enum(['list', 'grid']).catch('grid'),
+  songSort: z.enum(['title', 'artist', 'album', 'added', 'duration']).catch('title'),
   onboarded: z.boolean().catch(false),
 });
 

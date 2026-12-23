@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Grid2X2, Heart, List } from 'lucide-react';
 import type { Track } from '../../types';
@@ -20,7 +20,7 @@ type View = (typeof VIEWS)[number][0];
 const SORTS = {
   title: (a: Track, b: Track) => a.title.localeCompare(b.title),
   artist: (a: Track, b: Track) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title),
-  album: (a: Track, b: Track) => a.album.localeCompare(b.album) || (a.trackNo ?? 0) - (b.trackNo ?? 0),
+  album: (a: Track, b: Track) => a.album.localeCompare(b.album) || (a.trackNo ?? 0) - (b.trackNo ?? 0) || a.title.localeCompare(b.title),
   added: (a: Track, b: Track) => b.dateAdded - a.dateAdded,
   duration: (a: Track, b: Track) => a.duration - b.duration,
 };
@@ -37,7 +37,7 @@ export function LibraryPage() {
   const update = useSettings((s) => s.update);
   const [params, setParams] = useSearchParams();
   const view = (VIEWS.find(([id]) => id === params.get('view'))?.[0] ?? 'songs') as View;
-  const [sort, setSort] = useState<Sort>('title');
+  const sort = useSettings((s) => s.songSort);
 
   const sorted = useMemo(() => [...tracks].sort(SORTS[sort]), [tracks, sort]);
   const added = useMemo(() => [...tracks].sort(SORTS.added), [tracks]);
@@ -90,7 +90,7 @@ export function LibraryPage() {
         <>
           <label className="mt-2 flex items-center justify-between text-sm text-muted">
             {plural(tracks.length, 'song')}
-            <select className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Sort songs by">
+            <select className="select" value={sort} onChange={(e) => update({ songSort: e.target.value as Sort })} aria-label="Sort songs by">
               <option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option>
               <option value="added">Date added</option><option value="duration">Duration</option>
             </select>
