@@ -43,6 +43,7 @@ export interface EngineDeps {
   onPlayed(trackId: string): void;
   onContext(context: PlayContext): void;
   save(session: SavedSession): void;
+  isHidden?(): boolean;
 }
 
 export interface Snapshot {
@@ -80,12 +81,15 @@ export class AudioEngine {
   private counted = false;
   private pendingSeek: number | null = null;
   private lastSave = 0;
+  /** When something else paused us while the app was in the background. */
+  private interruptedAt: number | null = null;
 
   constructor(private deps: EngineDeps) {
     const a = deps.audio;
     a.preload = 'auto';
     const on = (name: string, fn: () => void) => a.addEventListener(name, fn);
     on('playing', () => {
+      if (!a.paused) this.interruptedAt = null;
       // A late event for an element that has since been paused must not show "playing".
       if (a.paused) return;
       // The system can resume by itself after an interruption.
@@ -96,6 +100,9 @@ export class AudioEngine {
     on('pause', () => {
       // Covers OS interruptions and headphone removal, not just our own pause().
       if (this.snap.status === 'playing' || this.snap.status === 'buffering') {
+        // Only a background interruption is resumed later. A pause while the app is on screen
+        // may be headphones coming out, and must stay paused.
+        this.interruptedAt = this.deps.isHidden?.() ? Date.now() : null;
         this.wantsPlay = false;
         this.set({ status: 'paused' });
         this.persist();
@@ -158,7 +165,16 @@ export class AudioEngine {
     await this.attemptPlay(this.token);
   }
 
+  /** Call when the app is back on screen. Tries once, and only shortly after an interruption. */
+  resumeAfterInterruption(): Promise<void> {
+    const at = this.interruptedAt;
+    this.interruptedAt = null;
+    if (at === null || Date.now() - at > 10 * 60_000 || this.snap.status !== 'paused') return Promise.resolve();
+    return this.play();
+  }
+
   pause(): void {
+    this.interruptedAt = null;
     this.wantsPlay = false;
     this.deps.audio.pause();
     if (this.snap.track && this.snap.status !== 'error') this.set({ status: 'paused' });
@@ -315,6 +331,7 @@ export class AudioEngine {
   }
 
   private load(autoplay: boolean, position = 0): Promise<void> {
+    this.interruptedAt = null;
     const item = Q.current(this.snap.queue);
     if (!item) return Promise.resolve();
     const token = ++this.token;

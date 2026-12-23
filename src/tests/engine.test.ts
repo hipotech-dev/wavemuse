@@ -196,4 +196,30 @@ describe('audio engine', () => {
     expect(engine.getSnapshot().status).toBe('paused');
     expect(engine.getSnapshot().sleep).toBeNull();
   });
+
+  it('resumes once after a background interruption, but never after a user pause', async () => {
+    let hidden = true;
+    const player = new AudioEngine({
+      audio, getTrack: async (id) => track(id), getAudio: async () => new Blob(),
+      createUrl: () => 'blob:x', revokeUrl: () => {}, onPlayed: () => {}, onContext: () => {},
+      save: () => {}, isHidden: () => hidden,
+    });
+    await player.playTracks(['a'], 0);
+    await settle();
+
+    audio.pause(); // another app takes over
+    await player.resumeAfterInterruption();
+    expect(player.getSnapshot().status).toBe('playing');
+
+    audio.pause();
+    player.pause(); // the user confirms the pause from the lock screen
+    await player.resumeAfterInterruption();
+    expect(player.getSnapshot().status).toBe('paused');
+
+    await player.play();
+    hidden = false;
+    audio.pause(); // for example, headphones removed with the app open
+    await player.resumeAfterInterruption();
+    expect(player.getSnapshot().status).toBe('paused');
+  });
 });

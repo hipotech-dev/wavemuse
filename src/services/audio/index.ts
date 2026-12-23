@@ -30,6 +30,7 @@ export const engine = new AudioEngine({
   revokeUrl: (url) => URL.revokeObjectURL(url),
   onPlayed: (id) => void recordPlay(id).catch(() => undefined),
   onContext: (c) => void recordRecent(c.type, c.id).catch(() => undefined),
+  isHidden: () => document.hidden,
   save: (session) => void kvSet('session', session).catch(() => undefined),
 });
 
@@ -46,7 +47,10 @@ export async function startPlayer(): Promise<void> {
     lastError = error;
   });
   const flush = () => { if (engine.getSnapshot().track) engine.persist(); };
-  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flush();
+    else void engine.resumeAfterInterruption();
+  });
   window.addEventListener('pagehide', flush);
 
   const saved = await kvGet<SavedSession>('session');
