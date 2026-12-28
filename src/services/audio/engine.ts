@@ -23,6 +23,8 @@ export interface AudioLike extends EventTarget {
   pause(): void;
   load(): void;
   removeAttribute(name: string): void;
+  /** Only players that can hand off between tracks implement this. */
+  preloadNext?(url: string | null): void;
 }
 
 export interface SavedSession {
@@ -118,6 +120,7 @@ export class AudioEngine {
     on('timeupdate', () => this.onTime());
     on('seeked', () => { this.lastTime = a.currentTime; this.set({ position: a.currentTime }); });
     on('ended', () => this.onEnded());
+    on('transition', () => this.onTransition());
     on('error', () => this.onMediaError());
   }
 
@@ -137,6 +140,7 @@ export class AudioEngine {
 
   setSleep(minutes: number | 'track' | null): void {
     this.set({ sleep: typeof minutes === 'number' ? Date.now() + minutes * 60_000 : minutes });
+    void this.prepareNeighbours();
   }
 
   /** Checked from media events, so it needs no background JavaScript timer. */
@@ -241,6 +245,7 @@ export class AudioEngine {
   setRepeat(repeat: RepeatMode): void {
     this.set({ repeat });
     this.persist();
+    void this.prepareNeighbours();
   }
 
   setRate(rate: number): void {
@@ -412,6 +417,27 @@ export class AudioEngine {
     for (const id of wanted) {
       try { await this.prepare(id); } catch { /* reported when that track is actually played */ }
     }
+    const next = this.upcomingId();
+    this.deps.audio.preloadNext?.((next && this.cache.get(next)?.url) || null);
+  }
+
+  /** The track that will follow by itself, or null if it is unknown or playback will stop. */
+  private upcomingId(): string | null {
+    const { queue, repeat, sleep } = this.snap;
+    if (sleep === 'track') return null;
+    if (repeat === 'one') return Q.current(queue)?.trackId ?? null;
+    // A shuffled queue is reshuffled on wrap, so its next track is not known yet.
+    if (queue.index + 1 >= queue.items.length && (repeat !== 'all' || queue.shuffled)) return null;
+    return queue.items[(queue.index + 1) % queue.items.length]?.trackId ?? null;
+  }
+
+  private onTransition(): void {
+    const id = this.upcomingId();
+    if (this.snap.status !== 'playing' || !id || !this.cache.has(id) || this.sleepDue()) return;
+    const queue = this.snap.repeat === 'one' ? this.snap.queue : Q.advance(this.snap.queue, this.snap.repeat === 'all');
+    if (!queue) return;
+    this.set({ queue });
+    void this.load(true);
   }
 
   private evict(id: string): void {

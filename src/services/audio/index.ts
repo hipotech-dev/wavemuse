@@ -6,6 +6,7 @@ import { recordPlay, recordRecent } from '../storage/repository';
 import { attachMediaSession } from '../media-session/mediaSession';
 import { useSettings } from '../../stores/settings';
 import { toast } from '../../stores/ui';
+import { DeckAudio } from './decks';
 import { AudioEngine, type AudioLike, type SavedSession, type Snapshot } from './engine';
 
 const element = new Audio();
@@ -13,7 +14,7 @@ element.setAttribute('playsinline', '');
 
 /** iOS ignores element volume, so the slider is only offered where it works. */
 export const volumeSupported = (() => {
-  // Probe the one real element, so the app never creates a second one.
+  // Probe the one real element, before any second deck exists.
   const original = element.volume;
   element.volume = 0.5;
   const settable = element.volume === 0.5;
@@ -22,8 +23,16 @@ export const volumeSupported = (() => {
     !(navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
 })();
 
+/** Gapless and crossfade need settable volume, so iOS keeps the single element. */
+function player(): AudioLike {
+  if (!volumeSupported) return element as unknown as AudioLike;
+  const second = new Audio();
+  second.setAttribute('playsinline', '');
+  return new DeckAudio(element, second, () => useSettings.getState());
+}
+
 export const engine = new AudioEngine({
-  audio: element as unknown as AudioLike,
+  audio: player(),
   getTrack: (id) => db.tracks.get(id),
   getAudio: (t) => readAudio(t.storageRef, t.mimeType),
   createUrl: (blob) => URL.createObjectURL(blob),
