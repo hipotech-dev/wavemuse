@@ -39,6 +39,8 @@ export class DeckAudio extends EventTarget implements AudioLike {
     for (const el of [a, b]) {
       for (const name of EVENTS) el.addEventListener(name, () => {
         if (el !== this.active) {
+          // iOS can take the other deck stopping as the whole app pausing.
+          if (name === 'pause' || name === 'ended') this.dispatchEvent(new Event('released'));
           // The other deck may only sound during a fade or a gapless tail. iOS can resume it
           // by itself after an interruption, so silence it here.
           if (!this.fading && !el.paused && el.src !== SILENCE && !(el.duration - el.currentTime <= 0.2)) el.pause();

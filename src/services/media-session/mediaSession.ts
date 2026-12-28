@@ -5,7 +5,7 @@
 import type { AudioEngine, Snapshot } from '../audio/engine';
 import { db } from '../../database/db';
 
-export function attachMediaSession(engine: AudioEngine): void {
+export function attachMediaSession(engine: AudioEngine, decks?: EventTarget): void {
   if (!('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
   // Without this Safari may treat the element as incidental sound. Safari 16.4+ only.
@@ -75,6 +75,17 @@ export function attachMediaSession(engine: AudioEngine): void {
       });
     } catch { /* invalid state during track swaps */ }
   };
+
+  // Tell the lock screen again that music is playing. Setting the same value may be ignored,
+  // so it is changed and changed back. The second pass covers a late update from iOS.
+  const reassert = () => {
+    const snap = engine.getSnapshot();
+    if (snap.status !== 'playing') return;
+    ms.playbackState = 'paused';
+    ms.playbackState = 'playing';
+    position(snap, true);
+  };
+  decks?.addEventListener('released', () => { reassert(); setTimeout(reassert, 600); });
 
   let previous = engine.getSnapshot();
   engine.subscribe(() => {

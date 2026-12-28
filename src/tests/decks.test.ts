@@ -105,3 +105,11 @@ it('silences the old deck if the system resumes it after a fade', async () => {
   await a.play();
   expect([a.paused, b.paused]).toEqual([true, false]);
 });
+
+it('reports when the other deck stops, so the lock screen can be corrected', () => {
+  let released = 0;
+  deck.addEventListener('released', () => { released++; });
+  reachFade();
+  b.currentTime = 4; vi.advanceTimersByTime(25);
+  expect([released, b.paused]).toEqual([1, false]);
+});

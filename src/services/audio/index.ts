@@ -40,8 +40,10 @@ function player(): AudioLike {
   return decks;
 }
 
+const audio = player();
+
 export const engine = new AudioEngine({
-  audio: player(),
+  audio,
   getTrack: (id) => db.tracks.get(id),
   getAudio: (t) => readAudio(t.storageRef, t.mimeType),
   createUrl: (blob) => URL.createObjectURL(blob),
@@ -57,7 +59,7 @@ let started = false;
 export async function startPlayer(): Promise<void> {
   if (started) return;
   started = true;
-  attachMediaSession(engine);
+  attachMediaSession(engine, audio instanceof DeckAudio ? audio : undefined);
   let lastError: string | null = null;
   engine.subscribe(() => {
     const { error } = engine.getSnapshot();
