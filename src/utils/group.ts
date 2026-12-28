@@ -38,6 +38,7 @@ export function groupAlbums(tracks: Track[]): Album[] {
 
 export function groupArtists(tracks: Track[]): Artist[] {
   const map = new Map<string, Artist>();
+  const seen = new Set<string>();
   for (const t of tracks) {
     const id = artistId(t);
     let artist = map.get(id);
@@ -48,7 +49,8 @@ export function groupArtists(tracks: Track[]): Artist[] {
     artist.artworkId ??= t.artworkId;
     artist.trackIds.push(t.id);
     const album = albumId(t);
-    if (!artist.albumIds.includes(album)) artist.albumIds.push(album);
+    const pair = `${id}\u001e${album}`;
+    if (!seen.has(pair)) { seen.add(pair); artist.albumIds.push(album); }
   }
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

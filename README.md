@@ -59,6 +59,12 @@ The browser test uses Chromium with an iPhone-sized screen. **It does not test i
 | Persistence | Force-quit, reopen, confirm library and position |
 | Offline | Aeroplane mode, launch from Home Screen, play |
 
+## Backup and restore
+
+Settings → Library → **Back up full library** writes songs, artwork, playlists, favourites and
+preferences to one `.wmbackup` file; then tap **Save backup file**. **Restore from backup** checks the
+whole file first, then adds to the library without replacing anything in it. The file is not encrypted.
+
 ## Architecture
 
 ```
@@ -97,7 +103,7 @@ Design decisions:
 **Not included**
 - Verified crossfade on iPhone and iPad (experimental there). Both features use two audio elements; gapless is near-gapless, not sample-accurate.
 - Cloud sync, streaming, accounts, online lyrics or recommendations. Lyrics show only if the file has them or you type them in.
-- Restoring a library from the metadata export (it is a record only, without audio).
+- Restoring a library from the metadata export (it is a record only, without audio). Use the full library backup instead.
 - Editing artwork for a whole album at once (edit per song).
 
 **Behaviour to know**

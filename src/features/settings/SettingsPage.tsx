@@ -6,11 +6,13 @@ import { engine, canOptIn, twoPlayers, setTwoPlayers, fadeUnconfirmed } from '..
 import { clearLibrary } from '../../services/storage/repository';
 import { preferredStore } from '../../services/storage/blobStore';
 import { isStandalone, usePwa } from '../../services/offline/pwa';
+import { clearOwnAppCache } from '../../services/offline/cache';
 import { useLibrary } from '../../stores/library';
 import { ACCENTS, useSettings, type Settings } from '../../stores/settings';
 import { attempt, toast, useUi } from '../../stores/ui';
 import { formatBytes, plural } from '../../utils/format';
 import { Button, Chips, PageHeader } from '../../components/ui';
+import { BackupPanel } from './BackupPanel';
 
 const Group = ({ title, children }: { title: string; children: ReactNode }) => (
   <section className="mt-7">
@@ -109,8 +111,7 @@ export function SettingsPage() {
       message: 'Removes the cached app files and downloads them again. Your music, playlists and settings are kept.',
       run: () => attempt(async () => {
         engine.persist();
-        for (const r of (await navigator.serviceWorker?.getRegistrations()) ?? []) await r.unregister();
-        for (const key of (await window.caches?.keys()) ?? []) await caches.delete(key);
+        await clearOwnAppCache(document.baseURI);
         location.reload();
       }),
     });
@@ -178,6 +179,7 @@ export function SettingsPage() {
         <Toggle label="Keep duplicate files" hint="Off: identical files are skipped on import." checked={s.keepDuplicates} onChange={(keepDuplicates) => s.update({ keepDuplicates })} />
         <div className="setting"><span className="text-xs text-muted">Titles and artists come from file tags, falling back to the file name. Edit any song with “Edit details”.</span></div>
         <StorageDashboard />
+        <BackupPanel />
         <div className="setting flex-wrap !justify-start">
           <Button onClick={() => void attempt(exportMetadata)}><Download className="h-4 w-4" /> Export library metadata</Button>
           <Button onClick={clearCache}>Clear app cache</Button>

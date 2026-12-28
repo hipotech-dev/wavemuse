@@ -133,3 +133,25 @@ export function clearUpcoming(q: Queue): Queue {
   const later = new Set(upcoming(q).map((i) => i.key));
   return removeWhere(q, (i) => later.has(i.key));
 }
+
+/** A saved queue may be from an older build or half-written: keep only what is coherent. */
+export function sanitizeSession(saved: unknown, position: unknown): { queue: Queue; position: number } {
+  const q = (saved ?? {}) as Partial<Queue>;
+  const seen = new Set<string>();
+  const items = (Array.isArray(q.items) ? q.items : []).filter((i): i is QueueItem => {
+    if (!i || typeof i.key !== 'string' || typeof i.trackId !== 'string' || seen.has(i.key)) return false;
+    seen.add(i.key);
+    return true;
+  });
+  if (!items.length) return { queue: { ...emptyQueue, shuffled: !!q.shuffled }, position: 0 };
+  const inRange = Number.isInteger(q.index) && q.index! >= 0 && q.index! < (q.items?.length ?? 0);
+  const wanted = inRange ? q.items![q.index!] : undefined;
+  const found = wanted ? items.indexOf(wanted) : -1;
+  const kept = new Set<string>();
+  const original = (Array.isArray(q.original) ? q.original : []).filter((k) => seen.has(k) && !kept.has(k) && !!kept.add(k));
+  for (const i of items) if (!kept.has(i.key)) original.push(i.key);
+  return {
+    queue: { items, original, index: Math.max(found, 0), shuffled: !!q.shuffled },
+    position: found >= 0 && typeof position === 'number' && Number.isFinite(position) && position > 0 ? position : 0,
+  };
+}

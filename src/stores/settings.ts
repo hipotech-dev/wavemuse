@@ -51,6 +51,13 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   },
 }));
 
+/** Settings carried by a backup, limited to known keys with valid values. */
+export function restorable(saved: Record<string, unknown>): Partial<Settings> {
+  const clean = schema.parse(saved);
+  const keys = (Object.keys(clean) as (keyof Settings)[]).filter((k) => k in saved && k !== 'onboarded');
+  return Object.fromEntries(keys.map((k) => [k, clean[k]]));
+}
+
 export function applyTheme(s: Pick<Settings, 'theme' | 'accent'>): void {
   if (typeof document === 'undefined') return;
   const light = s.theme === 'light' || (s.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);

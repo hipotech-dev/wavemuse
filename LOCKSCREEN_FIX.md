@@ -27,3 +27,16 @@ Run once in Safari and once from the Home Screen.
 9. Repeat step 8 with the other web apps installed, and after restarting WaveMuse.
 
 Step 8 failing while steps 2–7 pass means launch routing, not media controls.
+
+## Restore and interruption checklist
+Run from the Home Screen app.
+
+1. Play, pause mid-song, swipe the app away, reopen: nothing plays, the song and position show.
+2. Tap Resume on Home: it plays from that position with one tap. Repeat with the mini player and Now Playing.
+3. Reopen and tap Start over: it plays from 0:00.
+4. Leave the app in the background for an hour, return, tap Play.
+5. Reopen in Aeroplane mode and resume.
+6. Lock screen, straight after reopening and before any tap in the app: note what the card shows.
+7. Take a call while playing: it may resume on return. Pause yourself first: it must stay paused.
+8. Back up the library, save the file to Files, and check its size. Restore it on a second device if possible.
+

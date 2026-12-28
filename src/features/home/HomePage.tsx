@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { Disc3, ListMusic, Music2, Play, Settings, Users } from 'lucide-react';
+import { Disc3, ListMusic, Music2, Play, RotateCcw, Settings, Users } from 'lucide-react';
 import type { EntityType } from '../../types';
 import { engine, usePlayer } from '../../services/audio';
 import { useLibrary, tracksFor } from '../../stores/library';
@@ -8,7 +8,7 @@ import { useUi } from '../../stores/ui';
 import { greeting } from '../../utils/format';
 import { Artwork } from '../../components/Artwork';
 import { Logo } from '../../components/Logo';
-import { EmptyState, Section, Skeleton } from '../../components/ui';
+import { Button, EmptyState, Section, Skeleton } from '../../components/ui';
 import { ImportButton } from '../import/ImportUI';
 import { AlbumCard, ArtistCard, PlaylistCard, TrackCard } from '../library/cards';
 
@@ -25,8 +25,9 @@ export function HomePage() {
     return () => document.removeEventListener('visibilitychange', refresh);
   }, []);
 
-  const added = [...tracks].sort((a, b) => b.dateAdded - a.dateAdded).slice(0, 12);
-  const addedAlbums = [...albums].sort((a, b) => b.dateAdded - a.dateAdded).slice(0, 8);
+  // Sorting a large library on every player change would be wasted work.
+  const added = useMemo(() => [...tracks].sort((a, b) => b.dateAdded - a.dateAdded).slice(0, 12), [tracks]);
+  const addedAlbums = useMemo(() => [...albums].sort((a, b) => b.dateAdded - a.dateAdded).slice(0, 8), [albums]);
 
   const resolve = (type: EntityType, id: string) => {
     if (type === 'album') { const a = albums.find((x) => x.id === id); return a && <AlbumCard key={`al-${id}`} album={a} />; }
@@ -62,7 +63,7 @@ export function HomePage() {
         <>
           {currentTrack && (
             <Section title="Continue listening">
-              <button type="button" className="hero" onClick={() => (playing ? useUi.getState().setPlayerOpen(true) : void engine.play())}>
+              <button type="button" className="hero" onClick={() => (playing ? useUi.getState().setPlayerOpen(true) : void engine.resume())}>
                 <Artwork id={currentTrack.artworkId} className="h-20 w-20 shrink-0" />
                 <span className="min-w-0 flex-1 text-left">
                   <span className="block truncate text-lg font-semibold">{currentTrack.title}</span>
@@ -71,6 +72,9 @@ export function HomePage() {
                 </span>
                 <span className="play-dot"><Play className="h-5 w-5 fill-current" /></span>
               </button>
+              <Button className="mt-2" onClick={() => void engine.restart()}>
+                <RotateCcw className="h-4 w-4" /> Start over
+              </Button>
               {recentPlaylists.length > 0 && <Shelf>{recentPlaylists}</Shelf>}
             </Section>
           )}

@@ -1,13 +1,14 @@
 /** Wires the engine to the browser and the database. */
 import { useRef, useSyncExternalStore } from 'react';
-import { db, kvGet, kvSet } from '../../database/db';
+import { db } from '../../database/db';
+import { sessionStore } from './session';
 import { readAudio } from '../storage/blobStore';
 import { recordPlay, recordRecent } from '../storage/repository';
 import { attachMediaSession } from '../media-session/mediaSession';
 import { useSettings } from '../../stores/settings';
 import { toast } from '../../stores/ui';
 import { DeckAudio } from './decks';
-import { AudioEngine, type AudioLike, type SavedSession, type Snapshot } from './engine';
+import { AudioEngine, type AudioLike, type Snapshot } from './engine';
 
 const element = new Audio();
 element.setAttribute('playsinline', '');
@@ -66,7 +67,8 @@ export const engine = new AudioEngine({
   onPlayed: (id) => void recordPlay(id).catch(() => undefined),
   onContext: (c) => void recordRecent(c.type, c.id).catch(() => undefined),
   isHidden: () => document.hidden,
-  save: (session) => void kvSet('session', session).catch(() => undefined),
+  existingIds: async (ids) => new Set((await db.tracks.where('id').anyOf(ids).primaryKeys()) as string[]),
+  save: (session) => sessionStore.save(session),
 });
 
 let started = false;
@@ -82,14 +84,17 @@ export async function startPlayer(): Promise<void> {
     lastError = error;
   });
   const flush = () => { if (engine.getSnapshot().track) engine.persist(); };
+  window.addEventListener('pageshow', (e) => { if (e.persisted) void engine.resumeAfterInterruption(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) flush();
     else void engine.resumeAfterInterruption();
   });
   window.addEventListener('pagehide', flush);
 
-  const saved = await kvGet<SavedSession>('session');
-  if (saved?.queue?.items) await engine.restore(saved);
+  const saved = await sessionStore.load();
+  // Never replace something the listener started while the session was being read.
+  if (engine.getSnapshot().queue.items.length) return;
+  if (saved) await engine.restore(saved);
   else {
     const { defaultRepeat, defaultShuffle, playbackRate } = useSettings.getState();
     engine.setShuffle(defaultShuffle);

@@ -46,7 +46,22 @@ export interface EngineDeps {
   onContext(context: PlayContext): void;
   save(session: SavedSession): void;
   isHidden?(): boolean;
+  /** Which of these tracks are still in the library. Used to validate a saved queue. */
+  existingIds?(ids: string[]): Promise<Set<string>>;
+  /** How long storage or play() may stay silent before the attempt is abandoned. */
+  timeoutMs?: number;
+  /** How long a restore waits for metadata. iOS may not load anything before a tap. */
+  readyMs?: number;
 }
+
+export type PlayFailure =
+  | 'no-track' | 'blocked' | 'aborted' | 'superseded' | 'timeout' | 'missing' | 'storage' | 'unsupported' | 'damaged';
+
+/** Every request to start playback reports what actually happened. */
+export type PlayResult = { ok: true } | { ok: false; reason: PlayFailure; message: string };
+
+const OK: PlayResult = { ok: true };
+const no = (reason: PlayFailure, message = ''): PlayResult => ({ ok: false, reason, message });
 
 export interface Snapshot {
   status: PlaybackStatus;
@@ -63,7 +78,7 @@ export interface Snapshot {
   sleep?: number | 'track' | null;
 }
 
-interface Prepared { track: Track; url: string }
+interface Prepared { track: Track; blob: Blob; url: string }
 
 const SAVE_EVERY_MS = 5000;
 
@@ -74,10 +89,25 @@ export class AudioEngine {
   };
   private listeners = new Set<() => void>();
   private cache = new Map<string, Prepared>();
-  /** Bumped on every load; async work from an older load is ignored. */
+  /** Operation id. Bumped on every load and pause; async work from an older one is ignored. */
   private token = 0;
+  /** The play request in progress, so that repeated taps share it. */
+  private pending: { token: number; result: Promise<PlayResult> } | null = null;
+  /** Track currently being fetched from storage. */
+  private loading: { token: number; trackId: string; result: Promise<PlayResult> } | null = null;
+  /** The source on the element failed; the next attempt must read the file again. */
+  private stale = false;
+  private settleReady: (() => void) | null = null;
+  private recovery: { token: number; result: Promise<PlayResult> } | null = null;
+  private failedToken = -1;
+  /** A load the listener has tapped play on, so failing it must not move to another song. */
+  private askedToken = -1;
+  /** Queue item the snapshot's position belongs to. */
+  private positionKey = '';
   private wantsPlay = false;
   private failures = 0;
+  /** Tracks already given one fresh URL after a media error. */
+  private recovered = new Set<string>();
   private listened = 0;
   private lastTime = 0;
   private counted = false;
@@ -94,9 +124,14 @@ export class AudioEngine {
       if (!a.paused) this.interruptedAt = null;
       // A late event for an element that has since been paused must not show "playing".
       if (a.paused) return;
+      // Nor may an event from the old source while another file is being fetched.
+      if (this.loading) return;
+      this.stale = false;
       // The system can resume by itself after an interruption.
       this.wantsPlay = true;
       this.failures = 0;
+      if (this.snap.track) this.recovered.delete(this.snap.track.id);
+      this.applyPendingSeek();
       this.set({ status: 'playing', error: null });
     });
     on('pause', () => {
@@ -111,17 +146,18 @@ export class AudioEngine {
       }
     });
     on('timeupdate', () => {
-      if (!a.paused && this.snap.status === 'paused') { this.wantsPlay = true; this.set({ status: 'playing' }); }
+      if (!a.paused && !this.loading && this.snap.status === 'paused') { this.wantsPlay = true; this.set({ status: 'playing' }); }
     });
     on('waiting', () => { if (this.wantsPlay && this.snap.status === 'playing') this.set({ status: 'buffering' }); });
     on('loadedmetadata', () => {
-      if (this.pendingSeek !== null) { a.currentTime = this.pendingSeek; this.pendingSeek = null; }
       this.syncDuration();
+      this.applyPendingSeek();
+      this.markReady();
     });
     on('durationchange', () => this.syncDuration());
-    on('canplay', () => { if (this.snap.status === 'loading' && !this.wantsPlay) this.set({ status: 'ready' }); });
+    on('canplay', () => { this.applyPendingSeek(); this.markReady(); });
     on('timeupdate', () => this.onTime());
-    on('seeked', () => { this.lastTime = a.currentTime; this.set({ position: a.currentTime }); });
+    on('seeked', () => { if (this.loading) return; this.lastTime = a.currentTime; this.set({ position: a.currentTime }); });
     on('ended', () => this.onEnded());
     on('transition', () => this.onTransition());
     on('error', () => this.onMediaError());
@@ -151,8 +187,8 @@ export class AudioEngine {
     return typeof this.snap.sleep === 'number' && Date.now() >= this.snap.sleep;
   }
 
-  playTracks(ids: string[], start: number | null = 0, opts: { shuffle?: boolean; context?: PlayContext } = {}): Promise<void> {
-    if (!ids.length) return Promise.resolve();
+  playTracks(ids: string[], start: number | null = 0, opts: { shuffle?: boolean; context?: PlayContext } = {}): Promise<PlayResult> {
+    if (!ids.length) return Promise.resolve(no('no-track'));
     const queue = Q.createQueue(ids, start, opts.shuffle ?? this.snap.queue.shuffled);
     this.failures = 0;
     this.set({ queue, context: opts.context ?? null });
@@ -160,31 +196,72 @@ export class AudioEngine {
     return this.load(true);
   }
 
-  async play(): Promise<void> {
-    if (!Q.current(this.snap.queue)) return;
+  /**
+   * The one way to resume. Every control (screen, lock screen, headset) ends up here.
+   * Called from a tap it reaches element.play() without awaiting anything first, which iOS needs.
+   */
+  resume(): Promise<PlayResult> {
+    const item = Q.current(this.snap.queue);
+    if (!item) return Promise.resolve(no('no-track'));
     // A timer that ran out while paused must not stop the next listen.
     if (this.sleepDue()) this.set({ sleep: null });
     this.wantsPlay = true;
-    const { status, track } = this.snap;
-    if (!track || status === 'error' || status === 'idle') return this.load(true);
-    // Wait only while the file is still being fetched. Once it is on the element, call play():
-    // iOS may not load a restored file, or report it ready, until then.
-    if (status === 'loading' && track.id !== Q.current(this.snap.queue)?.trackId) return;
-    if (status === 'ended') this.deps.audio.currentTime = 0;
-    await this.attemptPlay(this.token);
+    // The file is still being fetched: it will start when it arrives.
+    if (this.loading?.token === this.token && this.loading.trackId === item.trackId) {
+      this.askedToken = this.token;
+      return this.loading.result;
+    }
+    if (this.pending?.token === this.token) return this.pending.result;
+    const { status, track, position, duration } = this.snap;
+    const a = this.deps.audio;
+    const hit = this.cache.get(item.trackId);
+    const url = hit?.url;
+    const usable = !!track && track.id === item.trackId && !!url && a.src === url && !this.stale && !a.error
+      && status !== 'error' && status !== 'idle';
+    if (!usable) {
+      // Never retry a URL that has already failed. A fresh one from the file in hand keeps play()
+      // inside this tap; if that fails too, recover() reads storage again.
+      if (hit && (this.stale || status === 'error' || a.error)) {
+        this.deps.revokeUrl(hit.url);
+        hit.url = this.deps.createUrl(hit.blob);
+      }
+      const at = this.positionKey === item.key && status !== 'ended' ? position : 0;
+      const atEnd = track?.id === item.trackId && duration > 0 && at >= duration - 1;
+      return this.load(true, atEnd ? 0 : at, true);
+    }
+    if (status === 'playing' && !a.paused) return Promise.resolve(OK);
+    if (status === 'ended') { this.pendingSeek = null; a.currentTime = 0; }
+    return this.attemptPlay(this.token);
+  }
+
+  /** Alias kept for callers that think of it as "play". */
+  play(): Promise<PlayResult> {
+    return this.resume();
+  }
+
+  /** Start the selected track again from zero. */
+  restart(): Promise<PlayResult> {
+    if (!Q.current(this.snap.queue)) return Promise.resolve(no('no-track'));
+    this.interruptedAt = null;
+    this.rewind();
+    return this.resume();
   }
 
   /** Call when the app is back on screen. Tries once, and only shortly after an interruption. */
-  resumeAfterInterruption(): Promise<void> {
+  resumeAfterInterruption(): Promise<PlayResult> {
     const at = this.interruptedAt;
     this.interruptedAt = null;
-    if (at === null || Date.now() - at > 10 * 60_000 || this.snap.status !== 'paused') return Promise.resolve();
-    return this.play();
+    if (at === null || Date.now() - at > 10 * 60_000 || this.snap.status !== 'paused') {
+      return Promise.resolve(no('superseded'));
+    }
+    return this.resume();
   }
 
   pause(): void {
     this.interruptedAt = null;
     this.wantsPlay = false;
+    // A play() still in flight belongs to before this pause.
+    this.pending = null;
     this.deps.audio.pause();
     if (this.snap.track && this.snap.status !== 'error') this.set({ status: 'paused' });
     this.persist();
@@ -193,7 +270,7 @@ export class AudioEngine {
   toggle(): void {
     const s = this.snap.status;
     if (s === 'playing' || s === 'buffering' || (s === 'loading' && this.wantsPlay)) this.pause();
-    else void this.play();
+    else void this.resume();
   }
 
   stop(): void {
@@ -203,25 +280,32 @@ export class AudioEngine {
 
   seek(seconds: number): void {
     if (!this.snap.track || !Number.isFinite(seconds)) return;
+    // The bar still shows the old song while the next one is being read.
+    if (this.loading && this.loading.trackId !== this.snap.track.id) return;
     const max = this.snap.duration || seconds;
     const target = Math.min(Math.max(seconds, 0), max);
     if (this.pendingSeek !== null) this.pendingSeek = target;
-    this.deps.audio.currentTime = target;
+    // An element with nothing loaded can throw InvalidStateError.
+    try { this.deps.audio.currentTime = target; } catch { this.pendingSeek = target; }
     this.lastTime = target;
     this.set({ position: target, status: this.snap.status === 'ended' ? 'paused' : this.snap.status });
     this.persist();
   }
 
-  next(autoplay = this.wantsPlay): Promise<void> {
+  next(autoplay = this.wantsPlay): Promise<PlayResult> {
     // A manual "next" always wraps when repeating, including repeat-one.
     const queue = Q.advance(this.snap.queue, this.snap.repeat !== 'off');
-    if (!queue) return Promise.resolve();
+    if (!queue) return Promise.resolve(no('no-track'));
     this.set({ queue });
     return this.load(autoplay);
   }
 
-  previous(autoplay = this.wantsPlay): Promise<void> {
-    const restart = () => { this.seek(0); return autoplay ? this.play() : Promise.resolve(); };
+  previous(autoplay = this.wantsPlay): Promise<PlayResult> {
+    const restart = () => {
+      if (autoplay) return this.restart();
+      this.rewind();
+      return Promise.resolve(OK);
+    };
     // While another file is still loading, currentTime belongs to the old track.
     const loaded = this.snap.track?.id === Q.current(this.snap.queue)?.trackId;
     if (loaded && Math.max(this.deps.audio.currentTime, this.snap.position) > 3) return restart();
@@ -231,7 +315,7 @@ export class AudioEngine {
     return this.load(autoplay);
   }
 
-  jumpTo(key: string): Promise<void> {
+  jumpTo(key: string): Promise<PlayResult> {
     this.set({ queue: Q.jumpTo(this.snap.queue, key) });
     return this.load(true);
   }
@@ -287,14 +371,29 @@ export class AudioEngine {
     if (this.snap.track?.id === id) this.set({ track });
   }
 
+  /** Bring back a saved session, ready to play but silent until the listener asks. */
   async restore(session: SavedSession): Promise<void> {
-    this.deps.audio.defaultPlaybackRate = session.rate;
-    this.deps.audio.volume = session.volume;
+    const op = this.token;
+    let { queue, position } = Q.sanitizeSession(session.queue, session.position);
+    const known = queue.items.length && this.deps.existingIds
+      ? await this.deps.existingIds([...new Set(queue.items.map((i) => i.trackId))]).catch(() => null)
+      : null;
+    // The listener started something while the session was being checked.
+    if (op !== this.token) return;
+    if (known) {
+      const before = Q.current(queue)?.key;
+      if (queue.items.some((i) => !known.has(i.trackId))) queue = Q.removeWhere(queue, (i) => !known.has(i.trackId));
+      if (Q.current(queue)?.key !== before) position = 0;
+    }
+    const rate = within(session.rate, 0.5, 2, 1);
+    const volume = within(session.volume, 0, 1, 1);
+    this.deps.audio.defaultPlaybackRate = rate;
+    this.deps.audio.volume = volume;
     this.set({
-      queue: session.queue, repeat: session.repeat, rate: session.rate,
-      volume: session.volume, context: session.context,
+      queue, rate, volume, context: session.context ?? null,
+      repeat: session.repeat === 'all' || session.repeat === 'one' ? session.repeat : 'off',
     });
-    if (Q.current(session.queue)) await this.load(false, session.position);
+    if (Q.current(queue)) await this.load(false, position);
   }
 
   persist(): void {
@@ -331,6 +430,8 @@ export class AudioEngine {
 
   private unload(): void {
     this.token++;
+    this.loading = null;
+    this.markReady();
     this.wantsPlay = false;
     this.deps.audio.pause();
     this.deps.audio.removeAttribute('src');
@@ -340,28 +441,51 @@ export class AudioEngine {
     this.persist();
   }
 
-  private load(autoplay: boolean, position = 0): Promise<void> {
+  private load(autoplay: boolean, position = 0, userResume = false): Promise<PlayResult> {
     this.interruptedAt = null;
+    this.pending = null;
     const item = Q.current(this.snap.queue);
-    if (!item) return Promise.resolve();
+    if (!item) return Promise.resolve(no('no-track'));
     const token = ++this.token;
+    this.loading = null;
+    this.stale = false;
+    this.settleReady?.();
     this.wantsPlay = autoplay;
+    this.positionKey = item.key;
     const ready = this.cache.get(item.trackId);
     if (ready) return this.start(ready, token, position);
     // Silence the old track while the new one is fetched.
-    this.set({ status: 'loading' });
+    this.set({ status: 'loading', error: null, position });
     this.deps.audio.pause();
-    return this.prepare(item.trackId).then(
+    const failed = (reason: PlayFailure, message: string) => {
+      if (token !== this.token) return no('superseded');
+      this.loading = null;
+      // Asking to resume one particular song must not quietly play a different one.
+      this.fail(message, !userResume && this.askedToken !== token);
+      if (token === this.token) void this.describe(item.trackId, token);
+      return no(reason, message);
+    };
+    const result: Promise<PlayResult> = withTimeout(this.prepare(item.trackId), this.timeoutMs).then(
       (prepared) => {
-        if (token !== this.token) return;
-        if (prepared) return this.start(prepared, token, position);
-        return this.fail('This file is no longer in storage. Import it again to restore it.');
+        if (token !== this.token) return no('superseded');
+        if (!prepared) return failed('missing', 'This file is no longer in storage. Import it again to restore it.');
+        this.loading = null;
+        // "Start over" or a seek may have moved the position while the file was being read.
+        return this.start(prepared, token, this.snap.position);
       },
-      () => { if (token === this.token) this.fail('Could not read this file from storage.'); },
+      () => failed('storage', 'Could not read this file from storage.'),
     );
+    this.loading = { token, trackId: item.trackId, result };
+    return result;
   }
 
-  private start({ track, url }: Prepared, token: number, position: number): Promise<void> {
+  /** Keep a song that could not be loaded on screen, so it can be retried. */
+  private async describe(id: string, token: number): Promise<void> {
+    const track = await this.deps.getTrack(id).catch(() => undefined);
+    if (track && token === this.token) this.set({ track, duration: track.duration });
+  }
+
+  private start({ track, url }: Prepared, token: number, position: number): Promise<PlayResult> {
     const a = this.deps.audio;
     this.listened = 0;
     this.counted = false;
@@ -372,23 +496,136 @@ export class AudioEngine {
     a.playbackRate = this.snap.rate;
     this.persist();
     void this.prepareNeighbours();
-    return this.wantsPlay ? this.attemptPlay(token) : Promise.resolve();
+    if (this.wantsPlay) return this.attemptPlay(token);
+    return this.awaitReady(token).then(() => OK);
   }
 
-  private async attemptPlay(token: number): Promise<void> {
+  /** Resolves when the restored source reports metadata, or after a short wait if it never does. */
+  private awaitReady(token: number): Promise<void> {
+    this.deps.audio.load();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        if (this.settleReady === done) this.settleReady = null;
+        // The source is assigned and waiting for a tap, so the controls must not look busy.
+        if (token === this.token && this.snap.status === 'loading' && !this.wantsPlay) this.set({ status: 'ready' });
+        resolve();
+      };
+      const timer = setTimeout(done, this.deps.readyMs ?? 2000);
+      this.settleReady = done;
+    });
+  }
+
+  private markReady(): void {
+    if (this.snap.status === 'loading' && !this.wantsPlay && !this.loading) this.set({ status: 'ready' });
+    this.settleReady?.();
+  }
+
+  private applyPendingSeek(): void {
+    if (this.pendingSeek === null) return;
+    const a = this.deps.audio;
+    const target = a.duration > 0 ? Math.min(this.pendingSeek, a.duration) : this.pendingSeek;
+    try { a.currentTime = target; } catch { return; }
+    // Safari can ignore a seek made too early, so keep it until it has taken.
+    if (Math.abs(a.currentTime - target) < 1) this.pendingSeek = null;
+  }
+
+  private attemptPlay(token: number, retried = false): Promise<PlayResult> {
+    const result = this.runPlay(token, retried).finally(() => {
+      if (this.pending?.result === result) this.pending = null;
+    });
+    this.pending = { token, result };
+    return result;
+  }
+
+  private async runPlay(token: number, retried: boolean): Promise<PlayResult> {
+    const a = this.deps.audio;
     try {
-      await this.deps.audio.play();
+      // play() runs right here, inside the caller's gesture.
+      await withTimeout(a.play(), this.timeoutMs);
     } catch (error) {
-      if (token !== this.token) return;
+      if (token !== this.token) return no('superseded');
+      // pause() was called while waiting: the listener's choice stands.
+      if (!this.wantsPlay) return no('aborted');
       const name = (error as DOMException).name;
-      if (name === 'AbortError') return;
-      if (name === 'NotAllowedError') {
-        this.wantsPlay = false;
-        this.set({ status: 'paused', error: 'Your browser blocked autoplay. Tap play to continue.' });
-        return;
+      if (name === 'TimeoutError') {
+        if (!a.paused && this.snap.status === 'playing') return OK;
+        this.stale = true;
+        return this.halt('timeout', 'Playback did not start. Tap play to try again.');
       }
-      this.fail('This browser cannot play this file.');
+      if (name === 'NotAllowedError') return this.halt('blocked', 'Your browser blocked autoplay. Tap play to continue.');
+      if (name === 'AbortError') {
+        if (!retried) return this.runPlay(token, true);
+        this.stale = true;
+        return this.halt('aborted', 'Playback was interrupted. Tap play to try again.');
+      }
+      // InvalidStateError, or a URL the system has thrown away: read the file once more.
+      if (!retried) return this.recover(token);
+      const message = 'This browser cannot play this file.';
+      this.fail(message);
+      return no('unsupported', message);
     }
+    if (token !== this.token) return no('superseded');
+    return a.paused ? no('aborted') : OK;
+  }
+
+  /** Stop waiting and leave the controls usable. */
+  private halt(reason: PlayFailure, message: string): PlayResult {
+    this.wantsPlay = false;
+    this.deps.audio.pause();
+    this.set({ status: 'paused', error: message });
+    this.persist();
+    return no(reason, message);
+  }
+
+  /** Replace a dead object URL with a fresh one and try again. A media error and a rejected play() share it. */
+  private recover(token: number): Promise<PlayResult> {
+    if (this.recovery?.token === token) return this.recovery.result;
+    const result = this.reread(token).finally(() => {
+      if (this.recovery?.result === result) this.recovery = null;
+    });
+    this.recovery = { token, result };
+    return result;
+  }
+
+  private async reread(token: number): Promise<PlayResult> {
+    const item = Q.current(this.snap.queue);
+    if (!item) return no('no-track');
+    this.discard(item.trackId);
+    let prepared: Prepared | null = null;
+    try { prepared = await withTimeout(this.prepare(item.trackId), this.timeoutMs); } catch { /* reported below */ }
+    if (token !== this.token) return no('superseded');
+    if (!prepared) {
+      const message = 'This file is no longer in storage. Import it again to restore it.';
+      this.fail(message);
+      return no('missing', message);
+    }
+    this.pendingSeek = this.snap.position > 0 ? this.snap.position : null;
+    this.stale = false;
+    this.deps.audio.src = prepared.url;
+    this.deps.audio.playbackRate = this.snap.rate;
+    return this.wantsPlay ? this.runPlay(token, true) : OK;
+  }
+
+  private discard(id: string): void {
+    const hit = this.cache.get(id);
+    if (!hit) return;
+    this.deps.revokeUrl(hit.url);
+    this.cache.delete(id);
+  }
+
+  private rewind(): void {
+    this.pendingSeek = null;
+    this.lastTime = 0;
+    this.listened = 0;
+    this.counted = false;
+    // Set the position even when nothing is loaded yet, so a reload starts from zero.
+    this.set({ position: 0 });
+    if (this.snap.status === 'ended') this.set({ status: 'paused' });
+    if (this.snap.track?.id === Q.current(this.snap.queue)?.trackId) {
+      try { this.deps.audio.currentTime = 0; } catch { /* nothing loaded */ }
+    }
+    this.persist();
   }
 
   private async prepare(id: string): Promise<Prepared | null> {
@@ -400,7 +637,7 @@ export class AudioEngine {
     if (!blob) return null;
     const raced = this.cache.get(id);
     if (raced) return raced;
-    const prepared = { track, url: this.deps.createUrl(blob) };
+    const prepared = { track, blob, url: this.deps.createUrl(blob) };
     this.cache.set(id, prepared);
     return prepared;
   }
@@ -459,6 +696,13 @@ export class AudioEngine {
 
   private onTime(): void {
     const a = this.deps.audio;
+    // While another file is loading, or before a restored position is applied, the clock is not ours.
+    if (this.loading) return;
+    if (this.pendingSeek !== null) {
+      if (a.paused) return;
+      this.applyPendingSeek();
+      if (this.pendingSeek !== null) return;
+    }
     const step = a.currentTime - this.lastTime;
     this.lastTime = a.currentTime;
     // Only real listening counts towards a "play", not seeking.
@@ -474,6 +718,8 @@ export class AudioEngine {
   }
 
   private onEnded(): void {
+    // A late event from the previous source.
+    if (this.loading || this.snap.status === 'loading' || this.snap.status === 'idle') return;
     if (this.snap.sleep === 'track' || this.sleepDue()) {
       this.wantsPlay = false;
       this.set({ sleep: null, status: 'ended' });
@@ -485,6 +731,7 @@ export class AudioEngine {
       this.listened = 0;
       this.counted = false;
       this.lastTime = 0;
+      this.wantsPlay = true;
       void this.attemptPlay(this.token);
       return;
     }
@@ -500,19 +747,56 @@ export class AudioEngine {
   }
 
   private onMediaError(): void {
-    if (!this.deps.audio.error || !this.snap.track) return;
-    const unsupported = this.deps.audio.error.code === 4;
-    this.fail(unsupported ? 'This format is not supported by your browser.' : 'This file appears to be damaged.');
+    if (!this.deps.audio.error || !this.snap.track || this.loading) return;
+    const code = this.deps.audio.error.code;
+    // Once per source: the URL may simply have gone stale while the app was suspended.
+    if (!this.stale && this.snap.status !== 'error') {
+      this.stale = true;
+      // Before the listener asks, stay quiet: resume() reads the file again.
+      if (!this.wantsPlay) {
+        this.set({ status: 'paused' });
+        return;
+      }
+      const track = this.snap.track.id;
+      if (!this.recovered.has(track)) {
+        this.recovered.add(track);
+        this.pending = null;
+        void this.recover(this.token);
+        return;
+      }
+    }
+    this.fail(code === 4 ? 'This format is not supported by your browser.' : 'This file appears to be damaged.');
   }
 
-  private fail(message: string): void {
+  private fail(message: string, mayskip = true): void {
+    // One load fails once, however many events report it: otherwise it would skip two tracks.
+    if (this.snap.status === 'error' && this.failedToken === this.token) return;
+    this.failedToken = this.token;
     const resume = this.wantsPlay;
     this.failures++;
-    const canSkip = resume && this.failures < Math.min(this.snap.queue.items.length, 3);
+    this.pending = null;
+    const canSkip = mayskip && resume && this.failures < Math.min(this.snap.queue.items.length, 3);
     const track = this.snap.track;
     this.set({ status: 'error', error: message, track: track && Q.current(this.snap.queue)?.trackId === track.id ? track : null });
     // Skip past a bad file, but give up rather than loop through a broken queue.
     if (canSkip) void this.next(true);
     else this.wantsPlay = false;
   }
+
+  private get timeoutMs(): number {
+    return this.deps.timeoutMs ?? 12_000;
+  }
+}
+
+const within = (value: unknown, min: number, max: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(Math.max(value, min), max) : fallback;
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), ms);
+    work.then(
+      (value) => { clearTimeout(timer); resolve(value); },
+      (error: unknown) => { clearTimeout(timer); reject(error); },
+    );
+  });
 }

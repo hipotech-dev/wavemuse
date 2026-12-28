@@ -19,11 +19,11 @@ function setup() {
   const engine = {
     getSnapshot: () => snap,
     subscribe: (l: () => void) => { listener = l; return () => {}; },
-    play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(), seek: vi.fn(),
+    play: vi.fn(), resume: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(), seek: vi.fn(),
   };
-  attachMediaSession(engine as unknown as AudioEngine);
+  const detach = attachMediaSession(engine as unknown as AudioEngine);
   const emit = (patch: Partial<Snapshot>) => { snap = { ...snap, ...patch }; listener(); };
-  return { ms, handlers, engine, emit };
+  return { ms, handlers, engine, emit, detach };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -56,5 +56,25 @@ describe('media session', () => {
     expect(ms.playbackState).toBe('playing');
     emit({ status: 'paused' });
     expect(ms.playbackState).toBe('paused');
+  });
+
+  it('sends play to the resume controller and removes every handler on detach', () => {
+    const { handlers, engine, detach } = setup();
+    handlers.get('play')!({ action: 'play' });
+    expect(engine.resume).toHaveBeenCalled();
+    detach();
+    expect([...handlers.values()].every((h) => h === null)).toBe(true);
+  });
+
+  it('publishes title, artist, album and fallback artwork', () => {
+    const { ms, emit } = setup();
+    vi.stubGlobal('window', { MediaMetadata: true });
+    vi.stubGlobal('document', { baseURI: 'https://x.test/wavemuse/' });
+    vi.stubGlobal('MediaMetadata', class { constructor(init: object) { Object.assign(this, init); } });
+    emit({ status: 'playing', track: track('a'), duration: 100 });
+    expect(ms.metadata).toMatchObject({
+      title: 'Title a', artist: 'Artist', album: 'Album',
+      artwork: [{ src: 'https://x.test/wavemuse/icons/icon-512.png' }],
+    });
   });
 });

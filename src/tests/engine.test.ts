@@ -36,6 +36,7 @@ beforeEach(() => {
     getAudio: async (t) => (missing.has(t.id) ? null : new Blob([t.id])),
     createUrl: () => `blob:${Math.random()}`,
     revokeUrl: (u) => revoked.push(u),
+    readyMs: 5,
     onPlayed: (id) => played.push(id),
     onContext: () => {},
     save: (s) => { saved = s; },
@@ -228,7 +229,7 @@ describe('audio engine', () => {
     await settle();
     const { queue, repeat, rate, volume, context } = engine.getSnapshot();
     await engine.restore({ queue, repeat, rate, volume, context, position: 42 });
-    expect(engine.getSnapshot().status).toBe('loading'); // no canplay, as on iOS before a tap
+    expect(engine.getSnapshot().status).toBe('ready'); // no canplay, as on iOS before a tap: waits, not busy
     await engine.previous(true);
     expect(engine.getSnapshot().status).toBe('playing');
     expect(nowPlaying()).toBe('b');

@@ -6,6 +6,7 @@ import { recoverInterrupted } from '../services/storage/repository';
 import { registerServiceWorker, usePwa } from '../services/offline/pwa';
 import { startLibrary, useLibrary } from '../stores/library';
 import { useSettings } from '../stores/settings';
+import { useStartup } from '../stores/startup';
 import { toast, useUi } from '../stores/ui';
 import { Dialogs } from '../components/Dialogs';
 import { Logo } from '../components/Logo';
@@ -115,22 +116,26 @@ function Shell() {
 
 export function App() {
   const { loaded, onboarded, load } = useSettings();
+  const libraryReady = useLibrary((s) => s.ready);
+  const sessionRestored = useStartup((s) => s.sessionRestored);
   useEffect(() => {
     void load()
       .catch(() => useSettings.setState({ loaded: true }))
       .then(async () => {
         startLibrary();
         registerServiceWorker();
-        await recoverInterrupted();
+        // Cleaning up after a crash must never stop the session from being restored.
+        await recoverInterrupted().catch(() => undefined);
         await startPlayer();
       })
-      .catch(() => toast('Some saved data could not be restored.', 'error'));
+      .catch(() => toast('Some saved data could not be restored.', 'error'))
+      .finally(() => useStartup.setState({ sessionRestored: true }));
   }, [load]);
 
   // The splash keeps its place in the tree, so it does not restart when loading finishes.
   return (
     <ErrorBoundary>
-      <Splash />
+      <Splash essential={loaded} ready={loaded && (!onboarded || (libraryReady && sessionRestored))} />
       {loaded && (<>
       {onboarded ? <HashRouter><Shell /></HashRouter> : <Onboarding />}
       <Toasts />
