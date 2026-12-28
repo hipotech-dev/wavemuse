@@ -31,8 +31,23 @@ export const volumeSupported = decksSupported && !isIOS;
 /** A fade has not been confirmed by ear on iOS yet. */
 export const fadeUnconfirmed = isIOS;
 
+/**
+ * iOS gets one element unless the listener opts in: with two, the lock screen can lose its
+ * previous/next buttons. Kept in localStorage because it is needed before settings load.
+ */
+const TWO_PLAYERS = 'wavemuse.twoPlayers';
+const optedIn = (() => { try { return localStorage.getItem(TWO_PLAYERS) === '1'; } catch { return false; } })();
+export const canOptIn = isIOS && decksSupported;
+export const twoPlayers = decksSupported && (!isIOS || optedIn);
+
+/** Takes effect by reloading, so the audio elements are created afresh. */
+export function setTwoPlayers(on: boolean): void {
+  try { localStorage.setItem(TWO_PLAYERS, on ? '1' : '0'); } catch { return; }
+  location.reload();
+}
+
 function player(): AudioLike {
-  if (!decksSupported) return element as unknown as AudioLike;
+  if (!twoPlayers) return element as unknown as AudioLike;
   const second = new Audio();
   second.setAttribute('playsinline', '');
   const decks = new DeckAudio(element, second, () => useSettings.getState());
