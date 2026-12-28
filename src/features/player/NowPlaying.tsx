@@ -21,10 +21,19 @@ function SeekBar() {
   const [drag, setDrag] = useState<number | null>(null);
   const value = drag ?? Math.min(position, duration);
   const commit = () => { if (drag !== null) { engine.seek(drag); setDrag(null); } };
+  const input = useRef<HTMLInputElement>(null);
+  // The native "change" event follows the last movement. iOS can send that movement after
+  // touchend, which would leave the counter stuck on the dragged value.
+  useEffect(() => {
+    const el = input.current!;
+    const done = () => { engine.seek(Number(el.value)); setDrag(null); };
+    el.addEventListener('change', done);
+    return () => el.removeEventListener('change', done);
+  }, []);
   return (
     <div>
       <input
-        type="range" className="slider" min={0} max={duration || 1} step={1} value={value}
+        ref={input} type="range" className="slider" min={0} max={duration || 1} step={1} value={value}
         style={{ '--fill': `${duration ? (value / duration) * 100 : 0}%` } as React.CSSProperties}
         aria-label="Seek" aria-valuetext={`${formatTime(value)} of ${formatTime(duration)}`}
         onChange={(e) => setDrag(Number(e.target.value))}
@@ -139,6 +148,7 @@ function SleepTimer() {
 }
 
 function Player() {
+  const trackKey = usePlayer((s) => s.track?.id);
   const track = usePlayer((s) => s.track)!;
   const playing = usePlayer((s) => s.status === 'playing');
   const volume = usePlayer((s) => s.volume);
@@ -201,7 +211,7 @@ function Player() {
               <FavButton type="song" id={track.id} name={track.title} />
             </div>
             {error && <p className="text-sm text-error" role="alert">{error}</p>}
-            <SeekBar />
+            <SeekBar key={trackKey} />
             <Controls />
             <SleepTimer />
             {volumeSupported && (

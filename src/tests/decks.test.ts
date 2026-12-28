@@ -98,3 +98,10 @@ it('starts the next track even when iOS has not loaded it yet', () => {
   vi.advanceTimersByTime(500);
   expect([a.volume, b.volume]).toEqual([1, 0]);
 });
+
+it('silences the old deck if the system resumes it after a fade', async () => {
+  reachFade();
+  b.currentTime = 4; vi.advanceTimersByTime(25);
+  await a.play();
+  expect([a.paused, b.paused]).toEqual([true, false]);
+});

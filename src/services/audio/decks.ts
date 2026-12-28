@@ -38,10 +38,15 @@ export class DeckAudio extends EventTarget implements AudioLike {
     b.preload = 'auto';
     for (const el of [a, b]) {
       for (const name of EVENTS) el.addEventListener(name, () => {
-        if (el !== this.active) return;
+        if (el !== this.active) {
+          // The other deck may only sound during a fade or a gapless tail. iOS can resume it
+          // by itself after an interruption, so silence it here.
+          if (!this.fading && !el.paused && el.src !== SILENCE && !(el.duration - el.currentTime <= 0.2)) el.pause();
+          return;
+        }
         // A system pause or the end of the incoming track must not leave the old one sounding.
         if (name === 'pause' || name === 'ended') this.settle();
-        if (name === 'pause') this.stopTimer();
+        if (name === 'pause') { this.stopTimer(); this.standby.pause(); }
         if (name === 'playing') this.timer ??= setInterval(() => this.tick(), TICK_MS);
         this.dispatchEvent(new Event(name));
       });
