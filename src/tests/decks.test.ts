@@ -89,3 +89,12 @@ it('keeps to one element when both are off, and picks up a setting changed mid-t
   vi.advanceTimersByTime(25);
   expect(y.src).toBe('two');
 });
+
+it('starts the next track even when iOS has not loaded it yet', () => {
+  b.readyState = 0;
+  reachFade();
+  expect(b.paused).toBe(false);
+  // Until the incoming clock moves, the outgoing track stays at full volume.
+  vi.advanceTimersByTime(500);
+  expect([a.volume, b.volume]).toEqual([1, 0]);
+});

@@ -86,7 +86,7 @@ export class DeckAudio extends EventTarget implements AudioLike {
     this.overlap = 0;
     this.settle();
     const { gapless, crossfade } = this.settings();
-    const ready = (gapless || crossfade) && this.standby.src === url && !this.standby.error && this.standby.readyState >= 3;
+    const ready = (gapless || crossfade) && this.standby.src === url && !this.standby.error;
     this.swapped = ready;
     if (!ready) { this.active.src = url; return; }
     const old = this.active;
@@ -170,7 +170,7 @@ export class DeckAudio extends EventTarget implements AudioLike {
     // Picks up a setting changed in the middle of a track.
     this.buffer();
     const s = this.settings();
-    if ((!s.gapless && !s.crossfade) || a.paused || !this.nextUrl || b.src !== this.nextUrl || b.error || b.readyState < 3) return;
+    if ((!s.gapless && !s.crossfade) || a.paused || !this.nextUrl || b.src !== this.nextUrl || b.error) return;
     if (!Number.isFinite(a.duration)) return;
     // Short tracks get a shorter fade: at most a third of this one and half of the next.
     const fade = s.crossfade
