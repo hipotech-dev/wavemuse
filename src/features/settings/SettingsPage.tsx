@@ -2,7 +2,7 @@ import { Logo } from '../../components/Logo';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Download } from 'lucide-react';
 import { db } from '../../database/db';
-import { engine, decksSupported, fadeUnconfirmed } from '../../services/audio';
+import { engine, canOptIn, twoPlayers, setTwoPlayers, fadeUnconfirmed } from '../../services/audio';
 import { clearLibrary } from '../../services/storage/repository';
 import { preferredStore } from '../../services/storage/blobStore';
 import { isStandalone, usePwa } from '../../services/offline/pwa';
@@ -155,7 +155,10 @@ export function SettingsPage() {
             s.update({ playbackRate: v }); engine.setRate(v);
           }}>{[0.75, 1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</select>
         </label>
-        {decksSupported ? (
+        {canOptIn && (
+          <Toggle label="Two-player transitions (experimental)" hint="Adds gapless and crossfade, but lock screen buttons may misbehave. Changing this restarts the app." checked={twoPlayers} onChange={setTwoPlayers} />
+        )}
+        {twoPlayers ? (
           <>
             <Toggle label="Gapless playback" hint="Moves to the next track with as little silence as possible." checked={s.gapless} onChange={(gapless) => s.update({ gapless })} />
             <Toggle label="Crossfade" hint={fadeUnconfirmed ? 'Experimental on this device. Turn it off if both songs play at full volume.' : 'Blends the end of a track into the next one.'} checked={s.crossfade} onChange={(crossfade) => s.update({ crossfade })} />
@@ -166,8 +169,8 @@ export function SettingsPage() {
               </select>
             </label>
           </>
-        ) : (
-          <div className="setting"><span className="text-xs text-muted">Gapless playback and crossfade are not available in the web app on this device.</span></div>
+        ) : !canOptIn && (
+          <div className="setting"><span className="text-xs text-muted">Gapless playback and crossfade are not available in this browser.</span></div>
         )}
       </Group>
 

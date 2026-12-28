@@ -31,14 +31,6 @@ export function attachMediaSession(engine: AudioEngine, decks?: EventTarget): vo
     }
   };
   register();
-  // iOS can fall back to skip-10-seconds buttons when the sounding element changes, and may
-  // ignore a handler that looks unchanged. Removing previous/next first makes it look again.
-  const refresh = () => {
-    for (const action of ['previoustrack', 'nexttrack'] as const) {
-      try { ms.setActionHandler(action, null); } catch { /* unsupported action */ }
-    }
-    register();
-  };
 
   let shownKey = '';
   let artUrl: string | null = null;
@@ -91,7 +83,6 @@ export function attachMediaSession(engine: AudioEngine, decks?: EventTarget): vo
     if (snap.status !== 'playing') return;
     ms.playbackState = 'paused';
     ms.playbackState = 'playing';
-    refresh();
     position(snap, true);
   };
   decks?.addEventListener('released', () => { reassert(); setTimeout(reassert, 600); });
@@ -100,7 +91,7 @@ export function attachMediaSession(engine: AudioEngine, decks?: EventTarget): vo
   engine.subscribe(() => {
     const snap = engine.getSnapshot();
     const changed = snap.track !== previous.track || snap.status !== previous.status;
-    if (snap.status === 'playing' && previous.status !== 'playing') refresh();
+    if (snap.status === 'playing' && previous.status !== 'playing') register();
     if (changed) void update(snap);
     position(snap, changed || snap.rate !== previous.rate || snap.duration !== previous.duration);
     previous = snap;
