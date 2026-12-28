@@ -110,6 +110,9 @@ export class AudioEngine {
         this.persist();
       }
     });
+    on('timeupdate', () => {
+      if (!a.paused && this.snap.status === 'paused') { this.wantsPlay = true; this.set({ status: 'playing' }); }
+    });
     on('waiting', () => { if (this.wantsPlay && this.snap.status === 'playing') this.set({ status: 'buffering' }); });
     on('loadedmetadata', () => {
       if (this.pendingSeek !== null) { a.currentTime = this.pendingSeek; this.pendingSeek = null; }
