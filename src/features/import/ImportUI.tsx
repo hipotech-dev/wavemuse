@@ -60,7 +60,7 @@ export function ImportButton({ folder, variant = 'primary', label }: { folder?: 
         multiple
         hidden
         data-testid={folder ? 'folder-input' : 'file-input'}
-        accept={folder ? undefined : ACCEPT}
+        accept={folder || /iPad|iPhone|iPod/.test(navigator.userAgent) ? undefined : ACCEPT}
         {...(folder ? { webkitdirectory: '' } : {})}
         onChange={(e) => {
           let files = Array.from(e.target.files ?? []);
