@@ -95,7 +95,7 @@ Design decisions:
 - Codec support varies (FLAC, OGG, Opus especially). DRM-protected files cannot play.
 
 **Not included**
-- Crossfade and gapless playback on iPhone and iPad. Elsewhere they use two audio elements; gapless is near-gapless, not sample-accurate.
+- Verified crossfade on iPhone and iPad (experimental there). Both features use two audio elements; gapless is near-gapless, not sample-accurate.
 - Cloud sync, streaming, accounts, online lyrics or recommendations. Lyrics show only if the file has them or you type them in.
 - Restoring a library from the metadata export (it is a record only, without audio).
 - Editing artwork for a whole album at once (edit per song).

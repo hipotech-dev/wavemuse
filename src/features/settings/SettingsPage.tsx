@@ -2,7 +2,7 @@ import { Logo } from '../../components/Logo';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Download } from 'lucide-react';
 import { db } from '../../database/db';
-import { engine, volumeSupported } from '../../services/audio';
+import { engine, decksSupported, fadeUnconfirmed } from '../../services/audio';
 import { clearLibrary } from '../../services/storage/repository';
 import { preferredStore } from '../../services/storage/blobStore';
 import { isStandalone, usePwa } from '../../services/offline/pwa';
@@ -155,14 +155,14 @@ export function SettingsPage() {
             s.update({ playbackRate: v }); engine.setRate(v);
           }}>{[0.75, 1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}×</option>)}</select>
         </label>
-        {volumeSupported ? (
+        {decksSupported ? (
           <>
             <Toggle label="Gapless playback" hint="Moves to the next track with as little silence as possible." checked={s.gapless} onChange={(gapless) => s.update({ gapless })} />
-            <Toggle label="Crossfade" hint="Blends the end of a track into the next one." checked={s.crossfade} onChange={(crossfade) => s.update({ crossfade })} />
+            <Toggle label="Crossfade" hint={fadeUnconfirmed ? 'Experimental on this device. Turn it off if both songs play at full volume.' : 'Blends the end of a track into the next one.'} checked={s.crossfade} onChange={(crossfade) => s.update({ crossfade })} />
             <label className="setting">
               <span>Crossfade duration</span>
               <select className="select" disabled={!s.crossfade} value={s.crossfadeSeconds} onChange={(e) => s.update({ crossfadeSeconds: Number(e.target.value) })}>
-                {[1, 2, 3, 4, 5, 6, 8, 10, 12].map((n) => <option key={n} value={n}>{n} s</option>)}
+                {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{n} s</option>)}
               </select>
             </label>
           </>
