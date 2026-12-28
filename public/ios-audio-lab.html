@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>WaveMuse iOS audio lab</title>
+<style>
+:root{color-scheme:light dark}body{font:16px system-ui;margin:0 auto;max-width:34rem;padding:16px}
+label{display:block;margin:10px 0}select,button{font:inherit;padding:10px;margin:4px 0}button{width:100%}
+pre{white-space:pre-wrap;font-size:12px}
+</style></head><body>
+<h1>iOS audio lab</h1>
+<label>Track A <input type="file" id="fa" accept="audio/*"></label>
+<label>Track B <input type="file" id="fb" accept="audio/*"></label>
+<label>Method <select id="method">
+<option value="el">1. Two audio elements</option>
+<option value="wa">2. Web Audio, live</option>
+<option value="mix">3. Pre-mixed file, one element</option></select></label>
+<label>Overlap <select id="x"><option value="0">0 s (gapless)</option><option value="4">4 s</option><option value="8" selected>8 s</option></select></label>
+<p>Plays the last 20 s of A, then the first 20 s of B.</p>
+<button id="prep">Prepare</button><button id="play" disabled>Play (then lock the phone)</button>
+<button id="stop">Stop</button><button id="copy">Copy log</button>
+<pre id="log"></pre>
+<script>
+const $ = (id) => document.getElementById(id);
+const t0 = Date.now();
+const log = (m) => { $('log').textContent += `${((Date.now() - t0) / 1000).toFixed(1)}s ${document.hidden ? '[hidden] ' : ''}${m}\n`; };
+const els = [new Audio(), new Audio()];
+let ctx, job, timer, sources = [];
+els.forEach((e, i) => { e.setAttribute('playsinline', ''); for (const n of ['playing', 'pause', 'ended', 'error']) e.addEventListener(n, () => log(`element ${i + 1}: ${n}`)); });
+if (navigator.audioSession) navigator.audioSession.type = 'playback';
+log(`${navigator.userAgent}\nstandalone=${!!navigator.standalone} audioSession=${!!navigator.audioSession}`);
+
+// Both tracks on one audio clock, with equal-power fades. Used live and for the offline mix.
+function schedule(c, a, b, len, x, at) {
+  const curve = (fn) => Float32Array.from({ length: 128 }, (_, i) => fn((i / 127) * Math.PI / 2));
+  return [a, b].map((buf, i) => {
+    const s = c.createBufferSource(), g = c.createGain();
+    s.buffer = buf; s.connect(g).connect(c.destination);
+    const start = at + i * (len - x);
+    if (x) g.gain.setValueCurveAtTime(curve(i ? Math.sin : Math.cos), i ? start : at + len - x, x);
+    s.start(start, i ? 0 : Math.max(buf.duration - len, 0), len);
+    return s;
+  });
+}
+
+function wav(buf) {
+  const n = buf.length, v = new DataView(new ArrayBuffer(44 + n * 4));
+  const str = (o, s) => [...s].forEach((ch, i) => v.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 4, true); str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 2, true);
+  v.setUint32(24, buf.sampleRate, true); v.setUint32(28, buf.sampleRate * 4, true);
+  v.setUint16(32, 4, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 4, true);
+  const ch = [buf.getChannelData(0), buf.getChannelData(1)];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 2; k++)
+    v.setInt16(44 + i * 4 + k * 2, Math.max(-1, Math.min(1, ch[k][i])) * 32767, true);
+  return new Blob([v], { type: 'audio/wav' });
+}
+
+function stop() {
+  clearInterval(timer);
+  sources.forEach((s) => { try { s.stop(); } catch {} }); sources = [];
+  els.forEach((e) => e.pause());
+}
+
+$('prep').onclick = async () => {
+  try {
+    stop(); $('play').disabled = true;
+    const files = [$('fa').files[0], $('fb').files[0]];
+    if (!files[0] || !files[1]) return log('Choose both tracks first.');
+    if (!ctx) { ctx = new AudioContext(); ctx.onstatechange = () => log(`AudioContext: ${ctx.state}`); }
+    await ctx.resume();
+    const [a, b] = await Promise.all(files.map(async (f) => ctx.decodeAudioData(await f.arrayBuffer())));
+    const method = $('method').value, x = Number($('x').value);
+    const len = Math.min(20, a.duration, b.duration);
+    job = { method, x, len, a, b };
+    if (method === 'el') els.forEach((e, i) => { e.src = URL.createObjectURL(files[i]); });
+    if (method === 'mix') {
+      const off = new OfflineAudioContext(2, Math.ceil((2 * len - x) * ctx.sampleRate), ctx.sampleRate);
+      schedule(off, a, b, len, x, 0);
+      els[0].src = URL.createObjectURL(wav(await off.startRendering()));
+      await ctx.suspend(); // Method 3 must not depend on a live AudioContext.
+    }
+    $('play').disabled = false;
+    log(`Ready: method=${method} overlap=${x}s`);
+  } catch (e) { log(`Prepare failed: ${e.message}`); }
+};
+
+$('play').onclick = async () => {
+  stop();
+  const { method, x, len, a, b } = job;
+  try {
+    if (method === 'wa') { await ctx.resume(); sources = schedule(ctx, a, b, len, x, ctx.currentTime + 0.1); }
+    if (method === 'mix') { els[0].currentTime = 0; await els[0].play(); }
+    if (method === 'el') {
+      const [p, q] = els;
+      q.muted = true; const unlock = q.play(); q.pause(); q.muted = false; unlock.catch(() => {});
+      p.currentTime = Math.max(a.duration - len, 0); q.currentTime = 0;
+      p.volume = 0.5; log(`element volume settable: ${p.volume === 0.5}`); p.volume = 1;
+      await p.play();
+    }
+  } catch (e) { return log(`Play failed: ${e.name}`); }
+  let last = Date.now(), started = false;
+  timer = setInterval(() => {
+    const now = Date.now();
+    if (now - last > 1500) log(`JavaScript paused for ${((now - last) / 1000).toFixed(1)}s`);
+    last = now;
+    if (method !== 'el') return;
+    const [p, q] = els, left = a.duration - p.currentTime;
+    if (!started && left <= Math.max(x, 0.1)) { started = true; q.play().catch((e) => log(`B blocked: ${e.name}`)); }
+    if (started && x) {
+      const k = Math.min(q.currentTime / x, 1) * Math.PI / 2;
+      q.volume = Math.sin(k); p.volume = Math.cos(k);
+      if (q.currentTime >= x) p.pause();
+    }
+    if (started && q.currentTime >= len) stop();
+  }, 100);
+};
+
+document.addEventListener('visibilitychange', () => log(
+  `${document.hidden ? 'locked/hidden' : 'back'}: context=${ctx?.state} contextTime=${ctx?.currentTime.toFixed(1)} A=${els[0].currentTime.toFixed(1)} B=${els[1].currentTime.toFixed(1)}`));
+$('stop').onclick = stop;
+$('copy').onclick = () => navigator.clipboard.writeText($('log').textContent).then(() => log('Log copied.'));
+</script></body></html>
