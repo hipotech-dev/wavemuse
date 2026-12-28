@@ -4,7 +4,8 @@
  * engine advances and sets `src`, which swaps decks. Fade gain is read from the incoming deck's
  * media clock; the interval only samples it.
  *
- * Not used on iOS, where element volume is read-only.
+ * Used wherever element volume is settable. With both settings off, nothing is preloaded and
+ * playback stays on one element.
  */
 import type { AudioLike } from './engine';
 
@@ -13,6 +14,8 @@ export interface TransitionSettings { gapless: boolean; crossfade: boolean; cros
 const TICK_MS = 25;
 /** Gapless only: start this early to cover the element's start-up delay. */
 const LEAD_S = 0.06;
+/** A few silent samples, used to unlock the second element inside a tap. */
+const SILENCE = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQQAAAAAAAAA';
 const EVENTS = ['playing', 'pause', 'waiting', 'loadedmetadata', 'durationchange', 'canplay', 'timeupdate', 'seeked', 'ended', 'error'];
 
 export class DeckAudio extends EventTarget implements AudioLike {
@@ -25,6 +28,7 @@ export class DeckAudio extends EventTarget implements AudioLike {
   private fadeLength = 0;
   private fading = false;
   private swapped = false;
+  private nextUrl: string | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(a: HTMLAudioElement, b: HTMLAudioElement, private settings: () => TransitionSettings) {
@@ -45,10 +49,33 @@ export class DeckAudio extends EventTarget implements AudioLike {
   }
 
   preloadNext(url: string | null): void {
-    // The standby deck is still sounding during a fade; the engine asks again afterwards.
+    this.nextUrl = url;
+    this.buffer();
+  }
+
+  /** iOS only lets an element start by itself later if it was first played during a tap. */
+  prime(): void {
+    const el = this.standby;
+    if (el.getAttribute('src')) return;
+    el.src = SILENCE;
+    el.muted = true;
+    el.play().catch(() => undefined);
+    el.pause();
+    el.muted = false;
+  }
+
+  private buffer(): void {
+    // The standby deck is still sounding during a fade.
     if (this.fading) return;
-    if (!url) return this.clear(this.standby);
-    if (this.standby.src === url) return;
+    const { gapless, crossfade } = this.settings();
+    const url = gapless || crossfade ? this.nextUrl : null;
+    if (!url) {
+      // Keep the silent file, and let a gapless tail finish.
+      if (this.standby.src !== SILENCE && this.standby.paused) this.clear(this.standby);
+      return;
+    }
+    // Let the tail of the previous track finish before reusing its element.
+    if (this.standby.src === url || (!this.standby.paused && !this.standby.ended)) return;
     this.standby.src = url;
     this.standby.load();
   }
@@ -58,7 +85,8 @@ export class DeckAudio extends EventTarget implements AudioLike {
     const overlap = this.overlap;
     this.overlap = 0;
     this.settle();
-    const ready = this.standby.src === url && !this.standby.error && this.standby.readyState >= 3;
+    const { gapless, crossfade } = this.settings();
+    const ready = (gapless || crossfade) && this.standby.src === url && !this.standby.error && this.standby.readyState >= 3;
     this.swapped = ready;
     if (!ready) { this.active.src = url; return; }
     const old = this.active;
@@ -139,8 +167,10 @@ export class DeckAudio extends EventTarget implements AudioLike {
       b.volume = this.master * Math.cos((p * Math.PI) / 2);
       return;
     }
+    // Picks up a setting changed in the middle of a track.
+    this.buffer();
     const s = this.settings();
-    if ((!s.gapless && !s.crossfade) || a.paused || !b.getAttribute('src') || b.error || b.readyState < 3) return;
+    if ((!s.gapless && !s.crossfade) || a.paused || !this.nextUrl || b.src !== this.nextUrl || b.error || b.readyState < 3) return;
     if (!Number.isFinite(a.duration)) return;
     // Short tracks get a shorter fade: at most a third of this one and half of the next.
     const fade = s.crossfade

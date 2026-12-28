@@ -4,7 +4,7 @@ import { track } from './fixtures';
 import { DeckAudio } from '../services/audio/decks';
 
 class El extends EventTarget {
-  currentTime = 0; duration = 100; paused = true; ended = false; error = null; readyState = 4;
+  currentTime = 0; duration = 100; muted = false; paused = true; ended = false; error = null; readyState = 4;
   volume = 1; playbackRate = 1; defaultPlaybackRate = 1; preload = ''; private url = '';
   get src() { return this.url; } set src(v: string) { this.url = v; this.paused = true; }
   getAttribute() { return this.url || null; }
@@ -70,4 +70,22 @@ it('drives the engine to the next track before the current one ends', async () =
   expect(engine.getSnapshot().track?.id).toBe('b');
   expect(engine.getSnapshot().status).toBe('playing');
   expect([x.paused, y.paused]).toEqual([false, false]);
+});
+
+it('primes the second element once, without ever advancing to the silent file', () => {
+  const x = new El(), y = new El();
+  const d = new DeckAudio(x as unknown as HTMLAudioElement, y as unknown as HTMLAudioElement, () => settings);
+  d.prime();
+  expect([y.paused, y.muted, y.src.startsWith('data:audio/wav')]).toEqual([true, false, true]);
+});
+
+it('keeps to one element when both are off, and picks up a setting changed mid-track', () => {
+  Object.assign(settings, { gapless: false, crossfade: false });
+  const x = new El(), y = new El();
+  const d = new DeckAudio(x as unknown as HTMLAudioElement, y as unknown as HTMLAudioElement, () => settings);
+  d.src = 'one'; void d.play(); d.preloadNext('two');
+  expect(y.src).toBe('');
+  Object.assign(settings, { gapless: true, crossfade: true });
+  vi.advanceTimersByTime(25);
+  expect(y.src).toBe('two');
 });

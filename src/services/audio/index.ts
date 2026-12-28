@@ -12,23 +12,32 @@ import { AudioEngine, type AudioLike, type SavedSession, type Snapshot } from '.
 const element = new Audio();
 element.setAttribute('playsinline', '');
 
-/** iOS ignores element volume, so the slider is only offered where it works. */
-export const volumeSupported = (() => {
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
+
+/** Whether this browser accepts a volume change. Accepting it does not prove it is audible. */
+export const decksSupported = (() => {
   // Probe the one real element, before any second deck exists.
   const original = element.volume;
   element.volume = 0.5;
   const settable = element.volume === 0.5;
   element.volume = original;
-  return settable && !/iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
+  return settable;
 })();
 
-/** Gapless and crossfade need settable volume, so iOS keeps the single element. */
+/** The volume slider stays hidden on iOS until an audible change is confirmed there. */
+export const volumeSupported = decksSupported && !isIOS;
+
+/** A fade has not been confirmed by ear on iOS yet. */
+export const fadeUnconfirmed = isIOS;
+
 function player(): AudioLike {
-  if (!volumeSupported) return element as unknown as AudioLike;
+  if (!decksSupported) return element as unknown as AudioLike;
   const second = new Audio();
   second.setAttribute('playsinline', '');
-  return new DeckAudio(element, second, () => useSettings.getState());
+  const decks = new DeckAudio(element, second, () => useSettings.getState());
+  document.addEventListener('click', () => decks.prime(), { capture: true, once: true });
+  return decks;
 }
 
 export const engine = new AudioEngine({
